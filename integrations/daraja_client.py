@@ -36,10 +36,15 @@ def kenya_msisdn(raw: str) -> str:
     raise DarajaError("Enter a Kenyan mobile number such as 07XXXXXXXX or 2547XXXXXXXX.")
 
 
-def whole_kes(amount) -> int:
+PAYOUT_MIN_KES = 10
+"""Safaricom minimum for B2C/B2B payouts and float moves. Lower amounts are
+rejected with ResultCode 2 (declined below minimum limit)."""
+
+
+def whole_kes(amount, *, minimum: int = 1) -> int:
     value = Decimal(str(amount))
-    if value < 1:
-        raise DarajaError("Amount must be at least KES 1.")
+    if value < minimum:
+        raise DarajaError(f"Amount must be at least KES {minimum}.")
     return int(value)
 
 
@@ -366,7 +371,7 @@ class DarajaClient:
             "InitiatorName": self.config.initiator_name,
             "SecurityCredential": self._security_credential(),
             "CommandID": self.config.b2c_command_id or "BusinessPayment",
-            "Amount": whole_kes(amount),
+            "Amount": whole_kes(amount, minimum=PAYOUT_MIN_KES),
             "PartyA": self._payout_party_a(),
             "PartyB": msisdn,
             "Remarks": (self.config.b2c_remarks or "Payout")[:100],
@@ -428,7 +433,7 @@ class DarajaClient:
             "CommandID": command,
             "SenderIdentifierType": sender_type,
             "RecieverIdentifierType": receiver_type,
-            "Amount": whole_kes(amount),
+            "Amount": whole_kes(amount, minimum=PAYOUT_MIN_KES),
             "PartyA": self._payout_party_a(identifier=sender_type),
             "PartyB": dest,
             "AccountReference": reference,
@@ -463,7 +468,7 @@ class DarajaClient:
             "CommandID": command_id,
             "SenderIdentifierType": "4",
             "RecieverIdentifierType": "4",
-            "Amount": whole_kes(amount),
+            "Amount": whole_kes(amount, minimum=PAYOUT_MIN_KES),
             "PartyA": shortcode,
             "PartyB": shortcode,
             "AccountReference": reference,

@@ -417,13 +417,51 @@ class DarajaPayoutHelperTests(TestCase):
                 self.assertNotEqual(payload["SecurityCredential"], "Safaricom123!!")
                 _body, send_payload, dest = client.b2c_send(
                     phone="254708374149",
-                    amount=1,
+                    amount=10,
                     result_url=config.result_url,
                     timeout_url=config.timeout_url,
                 )
         self.assertEqual(dest, "254708374149")
         self.assertEqual(send_payload["PartyA"], "600996")
         self.assertEqual(send_payload["Occassion"], "Payment")
+
+    def test_payout_below_minimum_rejected_before_request(self):
+        from unittest.mock import patch
+
+        from integrations.daraja_client import DarajaClient, DarajaError
+
+        config = DarajaConfig.load()
+        config.environment = DarajaConfig.Environment.SANDBOX
+        config.shortcode = "174379"
+        config.org_shortcode = "600996"
+        config.initiator_name = "testapi"
+        config.security_credential = "Safaricom123!!"
+        config.consumer_key = "key"
+        config.consumer_secret = "secret"
+        config.stk_callback_url = "https://example.test/api/v1/daraja/stk/callback/"
+        config.result_url = "https://example.test/api/v1/daraja/result/"
+        config.timeout_url = "https://example.test/api/v1/daraja/timeout/"
+        config.b2c_enabled = True
+        config.b2b_enabled = True
+        client = DarajaClient(config)
+        with patch("integrations.daraja_client._json_request") as mock_req:
+            with self.assertRaises(DarajaError):
+                client.b2c_send(
+                    phone="254708374149",
+                    amount=5,
+                    result_url=config.result_url,
+                    timeout_url=config.timeout_url,
+                )
+            with self.assertRaises(DarajaError):
+                client.b2b_send(
+                    destination="654321",
+                    amount=5,
+                    to_till=True,
+                    account_ref="",
+                    result_url=config.result_url,
+                    timeout_url=config.timeout_url,
+                )
+        self.assertFalse(mock_req.called)
 
     def test_callback_uses_hosted_site_not_stale_ngrok(self):
         from unittest.mock import patch
@@ -609,7 +647,7 @@ class DarajaB2BPayloadTests(TestCase):
                 mock_req.return_value = (200, ack)
                 _body, paybill_payload, dest = client.b2b_send(
                     destination="600000",
-                    amount=1,
+                    amount=10,
                     to_till=False,
                     account_ref="NEXUS",
                     result_url=config.result_url,
@@ -623,7 +661,7 @@ class DarajaB2BPayloadTests(TestCase):
 
                 _body, till_payload, till_dest = client.b2b_send(
                     destination="600000",
-                    amount=1,
+                    amount=10,
                     to_till=True,
                     account_ref="",
                     result_url=config.result_url,

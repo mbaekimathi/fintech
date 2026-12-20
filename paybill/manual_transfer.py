@@ -22,8 +22,8 @@ def execute_manual_monitor_transfer(
     request=None,
     created_by=None,
 ) -> DarajaOperation:
-    if amount is None or amount < Decimal("1"):
-        raise DarajaError("Amount must be at least KES 1.")
+    if amount is None or amount < Decimal("10"):
+        raise DarajaError("M-Pesa payouts start at KES 10.")
 
     config = DarajaConfig.load()
     if not config.b2c_ready:

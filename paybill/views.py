@@ -128,7 +128,21 @@ def _annotate_ledger_entry(entry: LedgerEntry, lookup: dict[str, MoneyRequest]) 
         entry.destination_value = entry.payer_phone or ""
         entry.destination_account_ref = entry.account_ref or ""
         entry.source_paybill_number = entry.paybill_account.paybill_number
+    entry.failure_reason = _payout_failure_reason(entry, money_request)
     return entry
+
+
+def _payout_failure_reason(entry: LedgerEntry, money_request) -> str:
+    """Safaricom's result description for a failed payout, for the detail dialog."""
+    if entry.status != LedgerEntry.Status.FAILED:
+        return ""
+    operation = getattr(money_request, "daraja_operation", None) if money_request else None
+    if operation is not None:
+        detail = (operation.result_desc or operation.summary or "").strip()
+        if detail:
+            return detail
+    meta = (entry.raw_payload or {}).get("_payout_error") or ""
+    return str(meta).strip()
 
 
 def _serialize_ledger_entry_api(entry: LedgerEntry) -> dict:
@@ -162,6 +176,7 @@ def _serialize_ledger_entry_api(entry: LedgerEntry) -> dict:
         "status": entry.status,
         "status_label": entry.get_status_display(),
         "narrative": narrative,
+        "failure_reason": getattr(entry, "failure_reason", ""),
     }
 
 
@@ -190,6 +205,7 @@ def transactions_ledger_queryset(user):
         "money_request",
         "money_request__requester",
         "money_request__source_paybill",
+        "money_request__daraja_operation",
     )
     if user.effective_role == User.Role.CLIENT:
         qs = qs.filter(account_ref=user.staff_code)

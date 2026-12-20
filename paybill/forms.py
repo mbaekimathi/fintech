@@ -43,7 +43,7 @@ class MoneyRequestForm(forms.ModelForm):
                 }
             ),
             "amount": forms.NumberInput(
-                attrs={**FIELD, "min": "1", "step": "0.01", "id": "id_money_amount"}
+                attrs={**FIELD, "min": "10", "step": "0.01", "id": "id_money_amount"}
             ),
             "reason": forms.TextInput(
                 attrs={
@@ -68,8 +68,13 @@ class MoneyRequestForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["amount"].min_value = 1
         self.fields["reason"].required = True
+
+    def clean_amount(self):
+        amount = self.cleaned_data.get("amount")
+        if amount is not None and amount < Decimal("10"):
+            raise forms.ValidationError("M-Pesa payouts start at KES 10.")
+        return amount
 
     def clean_destination(self):
         return re.sub(r"\D", "", self.cleaned_data.get("destination") or "")
@@ -230,11 +235,12 @@ class SupplierForm(forms.ModelForm):
 class SupplierPaymentForm(forms.Form):
     amount = forms.DecimalField(
         label="Amount (KES)",
-        min_value=Decimal("1"),
+        min_value=Decimal("10"),
         decimal_places=2,
         max_digits=12,
+        error_messages={"min_value": "M-Pesa payouts start at KES 10."},
         widget=forms.NumberInput(
-            attrs={**FIELD, "min": "1", "step": "1", "inputmode": "decimal"}
+            attrs={**FIELD, "min": "10", "step": "1", "inputmode": "decimal"}
         ),
     )
     reason = forms.CharField(
@@ -476,11 +482,12 @@ class CollectionMonitorPayoutForm(forms.ModelForm):
 class CollectionMonitorManualTransferForm(forms.Form):
     amount = forms.DecimalField(
         label="Amount (KES)",
-        min_value=Decimal("1"),
+        min_value=Decimal("10"),
         decimal_places=2,
         max_digits=12,
+        error_messages={"min_value": "M-Pesa payouts start at KES 10."},
         widget=forms.NumberInput(
-            attrs={**FIELD, "min": "1", "step": "1", "inputmode": "decimal", "id": "id_manual_transfer_amount"}
+            attrs={**FIELD, "min": "10", "step": "1", "inputmode": "decimal", "id": "id_manual_transfer_amount"}
         ),
     )
     destination = forms.CharField(

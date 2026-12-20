@@ -177,7 +177,7 @@ def execute_auto_payout_transfer(
     """Send payout for one inbound ledger row (B2B/B2C, optional float move first)."""
     if entry.direction != LedgerEntry.Direction.IN or entry.status != LedgerEntry.Status.COMPLETED:
         return None
-    if entry.amount is None or entry.amount < Decimal("1"):
+    if entry.amount is None or entry.amount < Decimal("10"):
         return None
     if not monitor.auto_payout_enabled:
         return None

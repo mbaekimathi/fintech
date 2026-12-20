@@ -141,6 +141,23 @@ class MoneyRequestDashboardTests(TestCase):
         self.assertContains(response, "Enter the account number for that paybill.")
         self.assertFalse(MoneyRequest.objects.exists())
 
+    def test_amount_below_mpesa_minimum_rejected(self):
+        self.client.force_login(self.employee)
+        response = self.client.post(
+            self._dash(User.Role.EMPLOYEE),
+            {
+                "category": MoneyRequest.Category.TRAVEL,
+                "destination_type": MoneyRequest.DestinationType.PHONE,
+                "destination": "0712345678",
+                "account_ref": "",
+                "amount": "5",
+                "reason": "Tiny payout",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "M-Pesa payouts start at KES 10.")
+        self.assertFalse(MoneyRequest.objects.exists())
+
     def test_admin_dashboard_unchanged(self):
         self.client.force_login(self.admin)
         response = self.client.get(self._dash(User.Role.ADMIN))
@@ -537,6 +554,67 @@ class MpesaReferenceCaptureTests(TestCase):
         self.assertEqual(req.status, MoneyRequest.Status.FAILED)
         self.assertEqual(req.daraja_operation_id, operation.pk)
         self.assertEqual(entry.status, LedgerEntry.Status.FAILED)
+        self.assertIn(
+            "insufficient",
+            entry.raw_payload.get("_payout_error", "").lower(),
+        )
+
+    def test_failed_entry_shows_safaricom_reason_on_page(self):
+        from integrations.callbacks import apply_result_callback
+        from integrations.models import DarajaOperation
+        from paybill.models import LedgerEntry
+        from paybill.services import ensure_money_request_ledger_entry
+
+        it_support = UserModel.objects.create_user(
+            staff_code="300032",
+            password="test-pass-123",
+            email="it.capture@example.com",
+            role=User.Role.IT_SUPPORT,
+            is_approved=True,
+        )
+        operation = DarajaOperation.objects.create(
+            kind=DarajaOperation.Kind.B2C,
+            status=DarajaOperation.Status.QUEUED,
+            destination="254712345678",
+            amount=Decimal("250.00"),
+            originator_conversation_id="ORIG_FAIL_2",
+            conversation_id="AG_FAIL_2",
+        )
+        req = MoneyRequest.objects.create(
+            requester=self.employee,
+            source_paybill=self.paybill,
+            category=MoneyRequest.Category.TRAVEL,
+            destination_type=MoneyRequest.DestinationType.PHONE,
+            destination="0712345678",
+            amount=Decimal("250.00"),
+            reason="Site visit",
+            status=MoneyRequest.Status.APPROVED,
+            daraja_operation=operation,
+        )
+        ensure_money_request_ledger_entry(req, operation)
+        apply_result_callback(
+            {
+                "Result": {
+                    "ResultType": 0,
+                    "ResultCode": 2,
+                    "ResultDesc": "Declined due to limit rule, amount is below minimum.",
+                    "OriginatorConversationID": "ORIG_FAIL_2",
+                    "ConversationID": "AG_FAIL_2",
+                    "TransactionID": "",
+                }
+            }
+        )
+        self.client.force_login(it_support)
+        response = self.client.get(self._dash_url(it_support))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "below minimum")
+
+    def _dash_url(self, user):
+        token = set_current_role_slug(role_to_slug(user.effective_role))
+        try:
+            return reverse("core:dashboard")
+        finally:
+            reset_current_role_slug(token)
 
 
 class EnsureLedgerShowsInitiatorCategoryTests(TestCase):

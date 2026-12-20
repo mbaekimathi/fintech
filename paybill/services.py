@@ -156,17 +156,32 @@ def ensure_money_request_ledger_entry(
         entry.status = LedgerEntry.Status.PENDING
         entry.reference = reference
         entry.mpesa_reference = ""
+        if isinstance(entry.raw_payload, dict):
+            entry.raw_payload.pop("_payout_error", None)
     entry.save()
     return entry
 
 
-def clear_pending_money_request_ledger(money_request: MoneyRequest) -> int:
+def clear_pending_money_request_ledger(money_request: MoneyRequest, *, error: str = "") -> int:
+    """Mark pending payout ledger rows failed, stamping Safaricom's reason."""
     from paybill.models import LedgerEntry
 
-    return LedgerEntry.objects.filter(
+    error = (error or "").strip()[:255]
+    count = 0
+    for entry in LedgerEntry.objects.filter(
         money_request=money_request,
         status=LedgerEntry.Status.PENDING,
-    ).update(status=LedgerEntry.Status.FAILED)
+    ):
+        entry.status = LedgerEntry.Status.FAILED
+        fields = ["status"]
+        if error:
+            payload = dict(entry.raw_payload or {})
+            payload["_payout_error"] = error
+            entry.raw_payload = payload
+            fields.append("raw_payload")
+        entry.save(update_fields=fields)
+        count += 1
+    return count
 
 
 def money_request_by_ledger_reference(entries) -> dict[str, MoneyRequest]:
@@ -449,7 +464,10 @@ def sync_money_request_from_operation(operation: DarajaOperation) -> MoneyReques
             MoneyRequest.Status.APPROVED,
             MoneyRequest.Status.PENDING,
         }:
-            clear_pending_money_request_ledger(money_request)
+            clear_pending_money_request_ledger(
+                money_request,
+                error=operation.result_desc or operation.summary,
+            )
             money_request.status = MoneyRequest.Status.FAILED
             money_request.save(update_fields=["status", "updated_at"])
     return money_request
