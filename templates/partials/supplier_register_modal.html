@@ -1,0 +1,100 @@
+<div
+  class="detail-backdrop automation-register-backdrop"
+  x-show="registerOpen"
+  x-cloak
+  @click.self="registerOpen = false"
+  role="presentation"
+>
+  <div
+    class="detail-dialog automation-register-dialog panel-collections-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="supplier-register-title"
+    @click.stop
+    x-show="registerOpen"
+  >
+    <header class="approval-dialog__head approval-dialog__head--compact">
+      <div class="approval-dialog__headline-row">
+        <h2 id="supplier-register-title">Register supplier</h2>
+        <button type="button" class="approval-dialog__close btn btn-ghost btn-small" @click="registerOpen = false" aria-label="Close">
+          ×
+        </button>
+      </div>
+    </header>
+    <form
+      method="post"
+      action="{% url 'accounts:suppliers' %}"
+      class="form-grid automations-form automations-register-form"
+      novalidate
+      x-data="{
+        destType: '{{ form.destination_type.value|default:'PHONE'|escapejs }}',
+        init() {
+          const sel = document.getElementById('id_destination_type');
+          if (sel && sel.value) this.destType = sel.value;
+        }
+      }"
+      @change="if ($event.target.id === 'id_destination_type') destType = $event.target.value"
+    >
+      {% csrf_token %}
+      <input type="hidden" name="intent" value="create">
+      {% if form.non_field_errors %}
+        <div class="flash flash-error span-2">{{ form.non_field_errors|join:" " }}</div>
+      {% endif %}
+
+      <p class="muted automation-register-intro span-2">
+        Creates a supplier account — pay them from the Suppliers page and track every payment on their account.
+      </p>
+
+      {% include "partials/labeled_field.html" with field=form.name span="2" %}
+      {% include "partials/labeled_field.html" with field=form.phone %}
+
+      <label class="label">
+        {{ form.destination_type.label }}
+        {{ form.destination_type }}
+        {% if form.destination_type.errors %}<span class="field-error">{{ form.destination_type.errors|join:", " }}</span>{% endif %}
+      </label>
+
+      <label class="label span-2">
+        <span x-text="destType === 'PAYBILL' ? 'Paybill number' : (destType === 'TILL' ? 'Till number' : 'M-Pesa phone number')">{{ form.destination.label }}</span>
+        <input
+          type="text"
+          name="destination"
+          id="id_destination"
+          class="field"
+          value="{{ form.destination.value|default_if_none:'' }}"
+          :inputmode="destType === 'PHONE' ? 'tel' : 'numeric'"
+          autocomplete="off"
+          :placeholder="destType === 'PAYBILL' ? 'e.g. 400200' : (destType === 'TILL' ? 'e.g. 123456' : '07XX XXX XXX or 2547…')"
+          required
+        >
+        <span class="field-hint" x-show="destType === 'PAYBILL'" x-cloak>5–8 digits — the supplier's Lipa na M-Pesa paybill.</span>
+        <span class="field-hint" x-show="destType === 'TILL'" x-cloak>5–8 digits — the supplier's Buy Goods till.</span>
+        <span class="field-hint" x-show="destType === 'PHONE'" x-cloak>Kenyan mobile — normalized to 254… for M-Pesa.</span>
+        {% if form.destination.errors %}<span class="field-error">{{ form.destination.errors|join:", " }}</span>{% endif %}
+      </label>
+
+      <label class="label span-2" x-show="destType === 'PAYBILL'" x-cloak>
+        Paybill account number
+        <input
+          type="text"
+          name="account_ref"
+          id="id_account_ref"
+          class="field"
+          value="{{ form.account_ref.value|default_if_none:'' }}"
+          autocomplete="off"
+          placeholder="Account number on that paybill"
+          :disabled="destType !== 'PAYBILL'"
+        >
+        <span class="field-hint">Required for paybill payouts — e.g. your account or invoice reference.</span>
+        {% if form.account_ref.errors %}<span class="field-error">{{ form.account_ref.errors|join:", " }}</span>{% endif %}
+      </label>
+
+      {% include "partials/labeled_field.html" with field=form.notes span="2" %}
+
+      <div class="automation-register-foot span-2">
+        <button type="button" class="btn btn-ghost" @click="registerOpen = false">Cancel</button>
+        <button type="submit" class="btn btn-primary">Register supplier</button>
+      </div>
+    </form>
+  </div>
+</div>

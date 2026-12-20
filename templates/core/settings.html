@@ -50,24 +50,20 @@
       </div>
     </div>
     <div class="card-grid">
-      {% if user.can_manage_users %}
-        <a class="link-tile" href="{% url 'accounts:users' %}">
-          <strong>People</strong>
-          <span>Roles and approvals</span>
+      {% if user.can_manage_suppliers %}
+        <a class="link-tile" href="{% url 'accounts:suppliers' %}">
+          <strong>Suppliers</strong>
+          <span>Payout accounts</span>
         </a>
       {% endif %}
       {% if user.can_manage_hr %}
         <a class="link-tile" href="{% url 'accounts:hr' %}">
           <strong>HR</strong>
-          <span>Active employees</span>
+          <span>Employee records</span>
         </a>
         <a class="link-tile" href="{% url 'accounts:hr-pending' %}">
           <strong>Pending approvals</strong>
           <span>Registration queue</span>
-        </a>
-        <a class="link-tile" href="{% url 'accounts:hr-employees' %}">
-          <strong>Employee management</strong>
-          <span>Profiles and status</span>
         </a>
         <a class="link-tile" href="{% url 'accounts:hr-permissions' %}">
           <strong>Permissions</strong>

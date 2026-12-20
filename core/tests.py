@@ -315,7 +315,7 @@ class NotificationFlowTests(TestCase):
                 )
         self.assertRedirects(
             response,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -629,7 +629,8 @@ class HubBalanceDashboardTests(TestCase):
         self.assertContains(response, "888111")
         self.assertContains(response, "Utility")
         self.assertContains(response, "Working")
-        self.assertContains(response, "STK collections")
+        self.assertContains(response, "Collections &amp; phone payouts")
+        self.assertContains(response, "Paybill &amp; till payouts")
         self.assertContains(response, "Move to working")
         self.assertNotContains(response, "Latest postings")
         self.assertNotContains(response, "stat-grid")
@@ -745,6 +746,44 @@ class HubBalanceDashboardTests(TestCase):
         response = self.client.post(
             self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             {"intent": "utility-transfer", "amount": "10"},
+            HTTP_ACCEPT="application/json",
+            HTTP_X_REQUESTED_WITH="XMLHttpRequest",
+        )
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["transfer"]["amount"], "10")
+        mock_transfer.assert_called_once()
+
+    @patch("core.views.wait_for_result")
+    @patch("integrations.daraja_client.DarajaClient.working_to_utility")
+    def test_float_transfer_posts_working_to_utility(self, mock_transfer, mock_wait):
+        operation = DarajaOperation.objects.create(
+            kind=DarajaOperation.Kind.B2B,
+            status=DarajaOperation.Status.SUCCESS,
+            destination="600996",
+            amount=Decimal("10.00"),
+            account_ref="WORKING-UTILITY",
+            summary="Moved KES 10 to utility float.",
+            created_by=self.it_support,
+        )
+        mock_transfer.return_value = (
+            {"ResponseDescription": "Accepted"},
+            {"CommandID": "BusinessTransferFromMMFToUtility", "Amount": 10},
+            "600996",
+        )
+        mock_wait.return_value = operation
+        DarajaOperation.objects.create(
+            kind=DarajaOperation.Kind.BALANCE,
+            status=DarajaOperation.Status.SUCCESS,
+            destination="600996",
+            summary="Working KES 100.00 · Utility KES 12.50",
+            created_by=self.it_support,
+        )
+        self.client.force_login(self.it_support)
+        response = self.client.post(
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
+            {"intent": "utility-transfer", "amount": "10", "direction": "to_utility"},
             HTTP_ACCEPT="application/json",
             HTTP_X_REQUESTED_WITH="XMLHttpRequest",
         )
@@ -974,7 +1013,7 @@ class AppSettingsTests(TestCase):
                 )
         self.assertRedirects(
             approved,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -1034,7 +1073,7 @@ class AppSettingsTests(TestCase):
                 )
         self.assertRedirects(
             approved,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -1091,7 +1130,7 @@ class AppSettingsTests(TestCase):
                 )
         self.assertRedirects(
             response,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -1201,7 +1240,7 @@ class AppSettingsTests(TestCase):
         self.assertEqual(response.status_code, 200)
         payload = response.json()
         self.assertTrue(payload["ok"])
-        self.assertIn("/transactions/", payload["redirect"])
+        self.assertEqual(payload["redirect"], self._url(User.Role.IT_SUPPORT, "core:dashboard"))
         req.refresh_from_db()
         self.assertEqual(req.status, MoneyRequest.Status.APPROVED)
         self.assertIsNotNone(req.daraja_operation_id)
@@ -1314,7 +1353,7 @@ class AppSettingsTests(TestCase):
                 )
         self.assertRedirects(
             approved,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -1449,7 +1488,7 @@ class AppSettingsTests(TestCase):
                 )
         self.assertRedirects(
             approved,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()

@@ -30,6 +30,11 @@
     {% if scroll_anchor %}data-scroll-anchor="{{ scroll_anchor }}"{% endif %}
   >
     {% csrf_token %}
+    <input
+      type="hidden"
+      name="rendered_fields"
+      value="environment,channel,hub_paybill,shortcode,org_shortcode,till_number,consumer_key,consumer_secret,passkey,stk_account_reference,initiator_name,security_credential,b2c_enabled,b2b_enabled,agent_shop_enabled,agent_channel,agent_till_number,agent_head_office,agent_store_number,agent_operator_id,agent_cash_in_enabled,agent_cash_out_enabled,agent_min_amount,agent_max_amount,agent_api_enabled,agent_use_shared_app,agent_consumer_key,agent_consumer_secret,agent_initiator_name,agent_security_credential,agent_api_base_url,agent_deposit_path,agent_withdraw_path,agent_deposit_command,agent_withdraw_command,agent_deposit_callback_url,agent_withdraw_callback_url,agent_result_url,agent_timeout_url,agent_track_commission,agent_api_notes,agent_daily_limit,agent_cash_in_fee,agent_cash_out_fee,agent_cash_in_account_ref,agent_float_warn_kes,agent_receipt_prefix"
+    >
     {% if form.non_field_errors %}
       <div class="flash flash-error">{{ form.non_field_errors|join:" " }}</div>
     {% endif %}
@@ -37,7 +42,7 @@
     <section class="daraja-section panel" id="app">
       <div class="daraja-section-head">
         <h2>App credentials</h2>
-        <p class="muted">Environment, channel, and consumer key for every Daraja flow.</p>
+        <p class="muted">Paste these from your app at developer.safaricom.co.ke.</p>
       </div>
       <div class="form-grid">
         {% include "partials/labeled_field.html" with field=form.environment %}
@@ -47,7 +52,7 @@
         {% include "partials/labeled_field.html" with field=form.consumer_secret secret=True saved=secrets.consumer_secret %}
       </div>
       <details class="daraja-advanced">
-        <summary>Shortcodes</summary>
+        <summary>Different shortcode for payouts (rare)</summary>
         <div class="form-grid">
           <div class="channel-section span-2" data-channel-paybill>
             {% include "partials/labeled_field.html" with field=form.shortcode %}
@@ -68,65 +73,28 @@
       <div class="form-grid">
         {% include "partials/labeled_field.html" with field=form.passkey secret=True saved=secrets.passkey span="2" %}
         {% include "partials/labeled_field.html" with field=form.stk_account_reference %}
-        {% include "partials/labeled_field.html" with field=form.stk_transaction_desc %}
       </div>
-      <details class="daraja-advanced">
-        <summary>Advanced STK</summary>
-        <div class="form-grid">
-          {% include "partials/labeled_field.html" with field=form.stk_transaction_type span="2" %}
-          {% include "partials/labeled_field.html" with field=form.stk_callback_url span="2" %}
-        </div>
-      </details>
     </section>
 
     <section class="daraja-section panel" id="balance">
       <div class="daraja-section-head">
         <h2>Balance &amp; initiator</h2>
-        <p class="muted">Shared initiator for live balance, payouts, and internal float moves.</p>
+        <p class="muted">The API user Safaricom gave you for balance checks and payouts.</p>
       </div>
       <div class="form-grid">
         {% include "partials/labeled_field.html" with field=form.initiator_name %}
-        {% include "partials/labeled_field.html" with field=form.security_credential secret=True saved=secrets.security_credential span="2" %}
-        {% include "partials/labeled_field.html" with field=form.balance_identifier_type %}
-        {% include "partials/labeled_field.html" with field=form.balance_remarks %}
+        {% include "partials/labeled_field.html" with field=form.security_credential secret=True saved=secrets.security_credential %}
       </div>
-      <details class="daraja-advanced">
-        <summary>Callback URLs</summary>
-        <div class="form-grid">
-          {% include "partials/labeled_field.html" with field=form.result_url span="2" %}
-          {% include "partials/labeled_field.html" with field=form.timeout_url span="2" %}
-        </div>
-      </details>
     </section>
 
     <section class="daraja-section panel" id="payouts">
       <div class="daraja-section-head">
         <h2>Payouts</h2>
-        <p class="muted">Send to phones, paybills, tills, and move utility float to working capital.</p>
+        <p class="muted">Choose where this account can send money.</p>
       </div>
-      <div class="daraja-subsection">
-        <h3>Phone (B2C)</h3>
-        <div class="form-grid">
-          {% include "partials/labeled_field.html" with field=form.b2c_enabled span="2" %}
-          {% include "partials/labeled_field.html" with field=form.b2c_command_id %}
-          {% include "partials/labeled_field.html" with field=form.b2c_occasion %}
-          {% include "partials/labeled_field.html" with field=form.b2c_remarks span="2" %}
-        </div>
-      </div>
-      <div class="daraja-subsection">
-        <h3>Paybill &amp; till (B2B)</h3>
-        <div class="form-grid">
-          {% include "partials/labeled_field.html" with field=form.b2b_enabled span="2" %}
-        </div>
-        <details class="daraja-advanced">
-          <summary>Advanced B2B</summary>
-          <div class="form-grid">
-            {% include "partials/labeled_field.html" with field=form.b2b_sender_identifier_type %}
-            {% include "partials/labeled_field.html" with field=form.b2b_remarks %}
-            {% include "partials/labeled_field.html" with field=form.b2b_paybill_command %}
-            {% include "partials/labeled_field.html" with field=form.b2b_till_command %}
-          </div>
-        </details>
+      <div class="form-grid">
+        {% include "partials/labeled_field.html" with field=form.b2c_enabled span="2" %}
+        {% include "partials/labeled_field.html" with field=form.b2b_enabled span="2" %}
       </div>
     </section>
 
@@ -134,7 +102,7 @@
       <summary class="daraja-section-summary">
         <span>
           <strong>Agent shop</strong>
-          <span class="muted">Optional — business or official Safaricom agent</span>
+          <span class="muted">Optional — deposit and withdraw for customer phones</span>
         </span>
       </summary>
       <div class="daraja-section-body">
@@ -145,22 +113,32 @@
           {% include "partials/labeled_field.html" with field=form.agent_cash_out_enabled %}
           {% include "partials/labeled_field.html" with field=form.agent_min_amount %}
           {% include "partials/labeled_field.html" with field=form.agent_max_amount %}
-          {% include "partials/labeled_field.html" with field=form.agent_daily_limit %}
-          {% include "partials/labeled_field.html" with field=form.agent_float_warn_kes %}
         </div>
         <details class="daraja-advanced">
-          <summary>Official Safaricom agent API</summary>
+          <summary>Agent limits, fees, and Safaricom API details</summary>
           <div class="form-grid">
-            {% include "partials/labeled_field.html" with field=form.agent_api_enabled span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_till_number %}
             {% include "partials/labeled_field.html" with field=form.agent_head_office %}
+            {% include "partials/labeled_field.html" with field=form.agent_store_number %}
+            {% include "partials/labeled_field.html" with field=form.agent_operator_id %}
+            {% include "partials/labeled_field.html" with field=form.agent_daily_limit %}
+            {% include "partials/labeled_field.html" with field=form.agent_float_warn_kes %}
+            {% include "partials/labeled_field.html" with field=form.agent_cash_in_fee %}
+            {% include "partials/labeled_field.html" with field=form.agent_cash_out_fee %}
+            {% include "partials/labeled_field.html" with field=form.agent_cash_in_account_ref %}
+            {% include "partials/labeled_field.html" with field=form.agent_receipt_prefix %}
+            {% include "partials/labeled_field.html" with field=form.agent_api_enabled span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_use_shared_app span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_consumer_key %}
             {% include "partials/labeled_field.html" with field=form.agent_consumer_secret secret=True saved=secrets.agent_consumer_secret %}
             {% include "partials/labeled_field.html" with field=form.agent_initiator_name %}
-            {% include "partials/labeled_field.html" with field=form.agent_security_credential secret=True saved=secrets.agent_security_credential span="2" %}
+            {% include "partials/labeled_field.html" with field=form.agent_security_credential secret=True saved=secrets.agent_security_credential %}
+            {% include "partials/labeled_field.html" with field=form.agent_api_base_url %}
             {% include "partials/labeled_field.html" with field=form.agent_deposit_path %}
             {% include "partials/labeled_field.html" with field=form.agent_withdraw_path %}
+            {% include "partials/labeled_field.html" with field=form.agent_deposit_command %}
+            {% include "partials/labeled_field.html" with field=form.agent_withdraw_command %}
+            {% include "partials/labeled_field.html" with field=form.agent_track_commission span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_deposit_callback_url span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_withdraw_callback_url span="2" %}
             {% include "partials/labeled_field.html" with field=form.agent_result_url %}

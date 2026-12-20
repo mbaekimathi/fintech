@@ -1,4 +1,5 @@
 import logging
+from datetime import datetime, time as dt_time, timedelta
 from decimal import Decimal
 
 from django.contrib import messages
@@ -7,9 +8,9 @@ from django.utils import timezone
 from django.http import JsonResponse
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
-from django.urls import reverse
+from django.urls import reverse, reverse_lazy
 from django.views import View
-from django.views.generic import ListView
+from django.views.generic import ListView, UpdateView
 
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import User
@@ -17,6 +18,7 @@ from accounts.utils import write_audit
 from core.notifications import (
     mark_money_request_notifications_read,
     notify_money_request_result,
+    notify_money_request_submitted,
     reprompt_money_request,
 )
 from integrations.callbacks import expire_stale_queues
@@ -45,10 +47,19 @@ from paybill.forms import (
     CollectionMonitorForm,
     CollectionMonitorManualTransferForm,
     CollectionMonitorPayoutForm,
+    SupplierForm,
+    SupplierPaymentForm,
 )
 from paybill.manual_transfer import execute_manual_monitor_transfer
 from paybill.collection_stk import initiate_monitor_stk_collection
-from paybill.models import CollectionMonitor, CollectionMonitorCredential, LedgerEntry, MoneyRequest
+from paybill.models import (
+    CollectionMonitor,
+    CollectionMonitorCredential,
+    LedgerEntry,
+    MoneyRequest,
+    PaybillAccount,
+    Supplier,
+)
 from paybill.services import (
     approve_and_transfer,
     flash_money_request_transfer_result,
@@ -65,6 +76,20 @@ PENDING_REVIEW_ROLES = (
     User.Role.ACCOUNTS,
     User.Role.IT_SUPPORT,
 )
+
+
+def _safe_next(request, fallback: str) -> str:
+    candidate = (request.POST.get("next") or request.GET.get("next") or "").strip()
+    if candidate.startswith("/") and not candidate.startswith("//"):
+        return candidate
+    return fallback
+
+
+def _hub_paybill_account():
+    config = DarajaConfig.load()
+    if config.paybill_account_id:
+        return config.paybill_account
+    return PaybillAccount.objects.filter(is_active=True).order_by("id").first()
 
 
 def _annotate_ledger_entry(entry: LedgerEntry, lookup: dict[str, MoneyRequest]) -> LedgerEntry:
@@ -158,6 +183,71 @@ def _serialize_daraja_operation_poll(op: DarajaOperation) -> dict:
     }
 
 
+def transactions_ledger_queryset(user):
+    qs = LedgerEntry.objects.select_related(
+        "paybill_account",
+        "connected_system",
+        "money_request",
+        "money_request__requester",
+        "money_request__source_paybill",
+    )
+    if user.effective_role == User.Role.CLIENT:
+        qs = qs.filter(account_ref=user.staff_code)
+    return qs
+
+
+def transactions_context(request, entries) -> dict:
+    """Shared context for the pending-requests + ledger-entries panels."""
+    totals = transactions_ledger_queryset(request.user).filter(
+        status=LedgerEntry.Status.COMPLETED
+    ).aggregate(volume=Sum("amount"))
+    lookup = money_request_by_ledger_reference(entries)
+    for entry in entries:
+        _annotate_ledger_entry(entry, lookup)
+    user = request.user
+    can_review = user.can_review_requests()
+    context = {
+        "volume": totals["volume"] or 0,
+        "can_review_requests": can_review,
+        "can_reprompt_pending": not can_review and user.can_submit_requests(),
+    }
+    if can_review:
+        context["pending_requests"] = (
+            MoneyRequest.objects.filter(status=MoneyRequest.Status.PENDING)
+            .select_related("requester", "source_paybill")
+        )
+        context["show_pending_requests"] = True
+    elif user.effective_role == User.Role.EMPLOYEE:
+        context["pending_requests"] = (
+            MoneyRequest.objects.filter(
+                status=MoneyRequest.Status.PENDING,
+                requester=user,
+            ).select_related("requester", "source_paybill")
+        )
+        context["show_pending_requests"] = True
+    else:
+        context["pending_requests"] = MoneyRequest.objects.none()
+        context["show_pending_requests"] = False
+    return context
+
+
+def transactions_live_on_dashboard(user) -> bool:
+    """Transactions panels are merged into the dashboard for these users.
+
+    Role-preview (switched) sessions keep the standalone page so the preview
+    shows the target role's workspace without leaking the review queue.
+    """
+    if getattr(user, "is_role_switched", False):
+        return False
+    return user.can_view_hub_balance() or not user.can_submit_requests()
+
+
+def transactions_landing_url(request) -> str:
+    if transactions_live_on_dashboard(request.user):
+        return reverse("core:dashboard")
+    return reverse("paybill:transactions")
+
+
 class TransactionListView(RoleRequiredMixin, ListView):
     template_name = "paybill/transactions.html"
     context_object_name = "entries"
@@ -171,51 +261,17 @@ class TransactionListView(RoleRequiredMixin, ListView):
         User.Role.IT_SUPPORT,
     )
 
+    def get(self, request, *args, **kwargs):
+        if transactions_live_on_dashboard(request.user):
+            return redirect("core:dashboard")
+        return super().get(request, *args, **kwargs)
+
     def get_queryset(self):
-        qs = LedgerEntry.objects.select_related(
-            "paybill_account",
-            "connected_system",
-            "money_request",
-            "money_request__requester",
-            "money_request__source_paybill",
-        )
-        user = self.request.user
-        if user.effective_role == User.Role.CLIENT:
-            qs = qs.filter(account_ref=user.staff_code)
-        return qs
+        return transactions_ledger_queryset(self.request.user)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
-        totals = self.get_queryset().filter(status=LedgerEntry.Status.COMPLETED).aggregate(
-            volume=Sum("amount")
-        )
-        context["volume"] = totals["volume"] or 0
-        lookup = money_request_by_ledger_reference()
-        for entry in context["entries"]:
-            _annotate_ledger_entry(entry, lookup)
-        role = self.request.user.effective_role
-        can_review = self.request.user.can_review_requests()
-        context["can_review_requests"] = can_review
-        context["can_reprompt_pending"] = (
-            not can_review and self.request.user.can_submit_requests()
-        )
-        if can_review:
-            context["pending_requests"] = (
-                MoneyRequest.objects.filter(status=MoneyRequest.Status.PENDING)
-                .select_related("requester", "source_paybill")
-            )
-            context["show_pending_requests"] = True
-        elif role == User.Role.EMPLOYEE:
-            context["pending_requests"] = (
-                MoneyRequest.objects.filter(
-                    status=MoneyRequest.Status.PENDING,
-                    requester=self.request.user,
-                ).select_related("requester", "source_paybill")
-            )
-            context["show_pending_requests"] = True
-        else:
-            context["pending_requests"] = MoneyRequest.objects.none()
-            context["show_pending_requests"] = False
+        context.update(transactions_context(self.request, context["entries"]))
         return context
 
 
@@ -225,7 +281,7 @@ class MoneyRequestReviewView(RoleRequiredMixin, View):
     def post(self, request, pk, *args, **kwargs):
         money_request = get_object_or_404(MoneyRequest, pk=pk)
         intent = (request.POST.get("intent") or "").strip().lower()
-        next_url = reverse("paybill:transactions")
+        next_url = _safe_next(request, transactions_landing_url(request))
 
         if money_request.status != MoneyRequest.Status.PENDING:
             messages.error(request, "That request is no longer pending.")
@@ -305,6 +361,98 @@ class MoneyRequestRepromptView(RoleRequiredMixin, View):
         else:
             messages.warning(request, "No approvers were available to notify.")
         return redirect("paybill:transactions")
+
+
+class CashBookReportView(RoleRequiredMixin, View):
+    """Daily paybill cash book — completed postings with running balance."""
+
+    template_name = "paybill/cash_book.html"
+    required_activity = "manage_ledger"
+
+    @staticmethod
+    def _parse_date(raw: str):
+        try:
+            return datetime.strptime((raw or "").strip(), "%Y-%m-%d").date()
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _net(qs) -> Decimal:
+        totals = qs.aggregate(
+            inbound=Sum("amount", filter=Q(direction=LedgerEntry.Direction.IN)),
+            outbound=Sum("amount", filter=Q(direction=LedgerEntry.Direction.OUT)),
+        )
+        return (totals["inbound"] or Decimal("0")) - (totals["outbound"] or Decimal("0"))
+
+    def _day_url(self, day, account) -> str:
+        url = f"{reverse('paybill:cash-book')}?date={day.isoformat()}"
+        if account is not None:
+            url += f"&paybill={account.pk}"
+        return url
+
+    def get(self, request, *args, **kwargs):
+        today = timezone.localdate()
+        report_date = self._parse_date(request.GET.get("date")) or today
+        if report_date > today:
+            report_date = today
+
+        account = None
+        raw_account = (request.GET.get("paybill") or "").strip()
+        if raw_account.isdigit():
+            account = PaybillAccount.objects.filter(pk=int(raw_account)).first()
+
+        completed = LedgerEntry.objects.filter(status=LedgerEntry.Status.COMPLETED)
+        if account is not None:
+            completed = completed.filter(paybill_account=account)
+
+        day_start = timezone.make_aware(datetime.combine(report_date, dt_time.min))
+        day_end = day_start + timedelta(days=1)
+
+        opening_balance = self._net(completed.filter(posted_at__lt=day_start))
+        entries = list(
+            completed.filter(posted_at__gte=day_start, posted_at__lt=day_end)
+            .select_related(
+                "paybill_account",
+                "money_request",
+                "money_request__requester",
+                "money_request__source_paybill",
+            )
+            .order_by("posted_at", "pk")
+        )
+        lookup = money_request_by_ledger_reference(entries)
+        total_in = Decimal("0")
+        total_out = Decimal("0")
+        balance = opening_balance
+        for entry in entries:
+            _annotate_ledger_entry(entry, lookup)
+            if entry.direction == LedgerEntry.Direction.IN:
+                total_in += entry.amount
+                balance += entry.amount
+            else:
+                total_out += entry.amount
+                balance -= entry.amount
+            entry.running_balance = balance
+
+        next_date = report_date + timedelta(days=1)
+        account_url = reverse("paybill:cash-book")
+        if account is not None:
+            account_url += f"?paybill={account.pk}"
+        context = {
+            "report_date": report_date,
+            "today": today,
+            "is_today": report_date == today,
+            "prev_url": self._day_url(report_date - timedelta(days=1), account),
+            "next_url": self._day_url(next_date, account) if next_date <= today else "",
+            "today_url": account_url,
+            "entries": entries,
+            "opening_balance": opening_balance,
+            "closing_balance": balance,
+            "total_in": total_in,
+            "total_out": total_out,
+            "paybill_accounts": PaybillAccount.objects.all(),
+            "selected_paybill": account,
+        }
+        return render(request, self.template_name, context)
 
 
 class CollectionAutomationMixin:
@@ -554,7 +702,7 @@ class AutomationAccountView(CollectionAutomationMixin, RoleRequiredMixin, View):
             )
         paginator = Paginator(qs, 30)
         ledger_page = paginator.get_page(request.GET.get("page"))
-        lookup = money_request_by_ledger_reference()
+        lookup = money_request_by_ledger_reference(ledger_page.object_list)
         entries = [
             _serialize_ledger_entry_api(_annotate_ledger_entry(entry, lookup))
             for entry in ledger_page.object_list
@@ -593,7 +741,7 @@ class AutomationAccountView(CollectionAutomationMixin, RoleRequiredMixin, View):
         ledger_qs = monitor_ledger_queryset(monitor)
         paginator = Paginator(ledger_qs, 30)
         ledger_page = paginator.get_page(request.GET.get("page"))
-        lookup = money_request_by_ledger_reference()
+        lookup = money_request_by_ledger_reference(ledger_page.object_list)
         ledger_entries = [_annotate_ledger_entry(entry, lookup) for entry in ledger_page.object_list]
         ledger_totals = monitor_ledger_totals(monitor)
         return render(
@@ -856,3 +1004,195 @@ class AccountConfigurationView(CollectionAutomationMixin, RoleRequiredMixin, Vie
 
     def post(self, request, *args, **kwargs):
         return redirect("paybill:automations")
+
+
+class SuppliersView(RoleRequiredMixin, View):
+    """Supplier directory: register payees and raise payments against them."""
+
+    template_name = "paybill/suppliers.html"
+    required_activity = "manage_suppliers"
+
+    def _suppliers(self):
+        return Supplier.objects.filter(is_active=True).order_by("name")
+
+    def _render(self, request, *, form=None):
+        return render(
+            request,
+            self.template_name,
+            {
+                "form": form or SupplierForm(),
+                "suppliers": self._suppliers(),
+            },
+        )
+
+    def get(self, request, *args, **kwargs):
+        return self._render(request)
+
+    def post(self, request, *args, **kwargs):
+        intent = (request.POST.get("intent") or "").strip().lower()
+        suppliers_url = reverse("accounts:suppliers")
+
+        if intent == "create":
+            form = SupplierForm(request.POST)
+            if not form.is_valid():
+                messages.error(request, "Fix the highlighted supplier fields and try again.")
+                return self._render(request, form=form)
+            supplier = form.save(commit=False)
+            supplier.created_by = request.user
+            supplier.save()
+            write_audit(
+                request,
+                "supplier.create",
+                object_type="supplier",
+                object_id=supplier.pk,
+                detail={
+                    "name": supplier.name,
+                    "destination_type": supplier.destination_type,
+                    "destination": supplier.destination,
+                },
+            )
+            messages.success(request, f"Registered {supplier.name}.")
+            return redirect(suppliers_url)
+
+        if intent == "pay":
+            supplier = get_object_or_404(
+                Supplier, pk=request.POST.get("supplier_id"), is_active=True
+            )
+            pay_form = SupplierPaymentForm(request.POST)
+            if not pay_form.is_valid():
+                messages.error(request, "Enter a valid amount for that supplier payment.")
+                return redirect(suppliers_url)
+            source = _hub_paybill_account()
+            if not source:
+                messages.error(
+                    request,
+                    "No paybill account is set up yet. Finish Daraja setup first.",
+                )
+                return redirect(suppliers_url)
+            amount = pay_form.cleaned_data["amount"]
+            reason = pay_form.cleaned_data["reason"] or f"Supplier payment — {supplier.name}"
+            invoice_ref = pay_form.cleaned_data["invoice_ref"]
+            next_url = _safe_next(request, suppliers_url)
+            money_request = MoneyRequest.objects.create(
+                requester=request.user,
+                source_paybill=source,
+                supplier=supplier,
+                category=MoneyRequest.Category.SUPPLIER,
+                destination_type=supplier.destination_type,
+                destination=supplier.destination,
+                account_ref=supplier.account_ref,
+                invoice_ref=invoice_ref[:64],
+                recipient_name=supplier.name,
+                amount=amount,
+                reason=reason[:255],
+            )
+            write_audit(
+                request,
+                "supplier.pay",
+                object_type="money_request",
+                object_id=money_request.pk,
+                detail={
+                    "supplier": supplier.name,
+                    "amount": str(amount),
+                    "destination_type": supplier.destination_type,
+                    "destination": supplier.destination,
+                    "invoice_ref": invoice_ref,
+                },
+            )
+            from core.approval_gate import channels_for
+
+            if request.user.can_review_requests() and not channels_for(request.user).any:
+                try:
+                    money_request, operation = approve_and_transfer(request, money_request)
+                except (ValueError, DarajaError) as exc:
+                    messages.error(request, str(exc))
+                    notify_money_request_submitted(money_request)
+                    return redirect(next_url)
+                notify_money_request_result(money_request, actor=request.user)
+                flash_money_request_transfer_result(request, money_request, operation)
+                return redirect(next_url)
+
+            notify_money_request_submitted(money_request)
+            if request.user.can_review_requests():
+                messages.success(
+                    request,
+                    f"Payment of KES {amount:,.2f} to {supplier.name} is queued — approve it to send.",
+                )
+            else:
+                messages.success(
+                    request,
+                    f"Payment of KES {amount:,.2f} to {supplier.name} submitted — awaiting approval.",
+                )
+            return redirect(next_url)
+
+        if intent == "remove":
+            supplier = get_object_or_404(
+                Supplier, pk=request.POST.get("supplier_id"), is_active=True
+            )
+            supplier.is_active = False
+            supplier.save(update_fields=["is_active", "updated_at"])
+            write_audit(
+                request,
+                "supplier.remove",
+                object_type="supplier",
+                object_id=supplier.pk,
+                detail={"name": supplier.name},
+            )
+            messages.success(request, f"Removed {supplier.name} from suppliers.")
+            return redirect(suppliers_url)
+
+        messages.error(request, "Unknown action.")
+        return redirect(suppliers_url)
+
+
+class SupplierDetailView(RoleRequiredMixin, ListView):
+    """Supplier account: payout details plus the full payment history."""
+
+    template_name = "paybill/supplier_detail.html"
+    context_object_name = "payments"
+    required_activity = "manage_suppliers"
+    paginate_by = 30
+
+    def dispatch(self, request, *args, **kwargs):
+        self.supplier = get_object_or_404(Supplier, pk=kwargs["pk"], is_active=True)
+        return super().dispatch(request, *args, **kwargs)
+
+    def get_queryset(self):
+        return self.supplier.money_requests.select_related(
+            "requester", "source_paybill", "reviewed_by"
+        )
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        qs = self.get_queryset()
+        context["supplier"] = self.supplier
+        context["total_paid"] = qs.filter(status=MoneyRequest.Status.PAID).aggregate(
+            total=Sum("amount")
+        )["total"] or 0
+        context["paid_count"] = qs.filter(status=MoneyRequest.Status.PAID).count()
+        context["pending_count"] = qs.filter(status=MoneyRequest.Status.PENDING).count()
+        context["source_paybill"] = _hub_paybill_account()
+        return context
+
+
+class SupplierUpdateView(RoleRequiredMixin, UpdateView):
+    template_name = "paybill/supplier_form.html"
+    form_class = SupplierForm
+    context_object_name = "supplier"
+    required_activity = "manage_suppliers"
+    success_url = reverse_lazy("accounts:suppliers")
+
+    def get_queryset(self):
+        return Supplier.objects.filter(is_active=True)
+
+    def form_valid(self, form):
+        response = super().form_valid(form)
+        write_audit(
+            self.request,
+            "supplier.update",
+            object_type="supplier",
+            object_id=self.object.pk,
+            detail={"name": self.object.name},
+        )
+        messages.success(self.request, f"Updated {self.object.name}.")
+        return response

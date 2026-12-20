@@ -1,4 +1,11 @@
-"""Queue payouts after collection: optional utility→working, then B2C or B2B."""
+"""Queue payouts after collection: send directly, auto-move float only on shortfall.
+
+Payouts go straight to the destination — B2C to a phone, B2B to a paybill or
+till — without a mandatory float transfer. Safaricom collections land in the
+utility bucket; B2C debits utility directly and B2B debits working (MMF). If a
+payout comes back with insufficient balance, the matching internal float move
+is queued once and the payout retries automatically when it completes.
+"""
 
 from __future__ import annotations
 
@@ -13,7 +20,7 @@ from integrations.daraja import callback_urls
 from integrations.daraja_client import DarajaClient, DarajaError, kenya_msisdn
 from integrations.models import DarajaConfig, DarajaOperation
 from paybill.models import CollectionMonitor, LedgerEntry, MoneyRequest
-from paybill.services import _ack_fields, _redact
+from paybill.services import _ack_fields, _redact, resend_money_request_payout
 
 logger = logging.getLogger(__name__)
 
@@ -36,33 +43,34 @@ def monitor_payout_destination(monitor: CollectionMonitor) -> str:
     return raw
 
 
-def collection_credits_utility_float(monitor: CollectionMonitor) -> bool:
-    """Paybill/till collections usually land in the utility bucket before payout."""
-    return monitor.account_type in (
-        CollectionMonitor.AccountType.PAYBILL,
-        CollectionMonitor.AccountType.TILL,
-    )
-
-
-def payout_destination_requires_utility(monitor: CollectionMonitor) -> bool:
-    """Paybill/till payouts need utility→working before B2B can send."""
-    dest_type = monitor.auto_payout_destination_type or MoneyRequest.DestinationType.PHONE
-    return dest_type in (
-        MoneyRequest.DestinationType.PAYBILL,
-        MoneyRequest.DestinationType.TILL,
-    )
+_FLOAT_MOVE_REFS = {
+    "utility_to_working": "UTILITY-WORKING",
+    "working_to_utility": "WORKING-UTILITY",
+}
 
 
 def should_move_utility_first(monitor: CollectionMonitor) -> bool:
     """
-    Queue utility→working before the client payout when:
-    - the account flag is on, or
-    - sending to another paybill/till (always requires float move + B2B).
-    Phone (B2C) on a paybill/till collection account respects the flag only.
+    Opt-in float move before the client payout.
+
+    Payouts send directly: B2C to a phone debits the utility bucket (where
+    collections land), and B2B to a paybill/till debits working float. When a
+    payout comes back insufficient-balance, the right float move is queued and
+    the payout retries — so no pre-move is required. Turn the flag on only
+    when this shortcode's setup needs the payout bucket funded up front.
     """
-    if monitor.auto_payout_utility_first:
-        return True
-    return payout_destination_requires_utility(monitor)
+    return bool(monitor.auto_payout_utility_first)
+
+
+def float_move_for_destination(dest_type: str) -> str:
+    """DarajaClient method that funds the bucket the payout debits.
+
+    B2B paybill/till payouts draw the working (MMF) account → utility→working.
+    B2C phone payouts draw the utility account → working→utility.
+    """
+    if dest_type == MoneyRequest.DestinationType.PHONE:
+        return "working_to_utility"
+    return "utility_to_working"
 
 
 def resolve_monitor_for_inbound(entry: LedgerEntry) -> CollectionMonitor | None:
@@ -166,7 +174,7 @@ def execute_auto_payout_transfer(
     *,
     skip_utility: bool = False,
 ) -> DarajaOperation | None:
-    """Send payout for one inbound ledger row (B2B/B2C, optional utility→working first)."""
+    """Send payout for one inbound ledger row (B2B/B2C, optional float move first)."""
     if entry.direction != LedgerEntry.Direction.IN or entry.status != LedgerEntry.Status.COMPLETED:
         return None
     if entry.amount is None or entry.amount < Decimal("1"):
@@ -191,17 +199,6 @@ def execute_auto_payout_transfer(
 
     dest_type = monitor.auto_payout_destination_type or MoneyRequest.DestinationType.PHONE
     wants_utility = should_move_utility_first(monitor) and not skip_utility
-    if (
-        not skip_utility
-        and not wants_utility
-        and dest_type == MoneyRequest.DestinationType.PHONE
-        and collection_credits_utility_float(monitor)
-        and not _utility_step_succeeded(entry.pk)
-        and not _utility_step_pending(entry.pk)
-        and config.b2b_ready
-    ):
-        # Paybill/till collections land in utility; move to working before B2C even if the checkbox is off.
-        wants_utility = True
 
     if wants_utility and _utility_step_succeeded(entry.pk):
         wants_utility = False
@@ -209,50 +206,41 @@ def execute_auto_payout_transfer(
         if _utility_step_pending(entry.pk):
             return None
         if not config.b2b_ready:
-            if dest_type == MoneyRequest.DestinationType.PHONE and config.b2c_ready:
-                logger.info(
-                    "Auto payout ledger %s: B2B not ready — sending B2C from working float (utility move off).",
-                    entry.pk,
-                )
-                wants_utility = False
-            else:
-                logger.warning(
-                    "Auto payout skipped for ledger %s: utility move needs B2B on Daraja setup",
-                    entry.pk,
-                )
-                return None
+            logger.warning(
+                "Auto payout ledger %s: float move needs B2B on Daraja setup — sending directly.",
+                entry.pk,
+            )
+            wants_utility = False
         else:
             client = DarajaClient(config)
+            method = float_move_for_destination(dest_type)
             try:
-                body, payload, shortcode = client.utility_to_working(
+                body, payload, shortcode = getattr(client, method)(
                     amount=entry.amount,
                     result_url=result_url,
                     timeout_url=timeout_url,
                 )
             except DarajaError as exc:
-                if dest_type == MoneyRequest.DestinationType.PHONE and config.b2c_ready:
-                    logger.warning(
-                        "Utility move failed for ledger %s (%s); trying B2C from working float.",
-                        entry.pk,
-                        exc,
-                    )
-                    wants_utility = False
-                else:
-                    logger.warning("Auto payout utility step failed for ledger %s: %s", entry.pk, exc)
-                    return None
+                logger.warning(
+                    "Float move failed for ledger %s (%s); sending payout directly.",
+                    entry.pk,
+                    exc,
+                )
+                wants_utility = False
             else:
                 meta = {
                     "auto_payout_ledger_id": entry.pk,
                     "auto_payout_chain": _chain_payload(monitor=monitor, entry=entry, phase="utility"),
+                    "float_move": method,
                 }
                 with transaction.atomic():
                     return DarajaOperation.objects.create(
                         kind=DarajaOperation.Kind.B2B,
                         destination=shortcode,
                         amount=entry.amount,
-                        account_ref="UTILITY-WORKING",
+                        account_ref=_FLOAT_MOVE_REFS[method],
                         request_payload={**_redact(payload), **meta},
-                        summary=body.get("ResponseDescription") or "Utility→working (auto payout step 1).",
+                        summary=body.get("ResponseDescription") or "Float move (auto payout step 1).",
                         collection_monitor=monitor,
                         **_ack_fields(body),
                     )
@@ -315,7 +303,7 @@ def execute_auto_payout_transfer(
 
 
 def continue_auto_payout_chain(operation: DarajaOperation) -> None:
-    """After utility→working succeeds, run the configured paybill/till/phone payout."""
+    """After a float move succeeds, run the configured paybill/till/phone payout."""
     chain = (operation.request_payload or {}).get("auto_payout_chain") or {}
     if chain.get("phase") != "utility":
         return
@@ -330,6 +318,163 @@ def continue_auto_payout_chain(operation: DarajaOperation) -> None:
     if not monitor or not entry:
         return
     execute_auto_payout_transfer(monitor, entry, skip_utility=True)
+
+
+def _float_move_step_exists(ledger_entry_id: int) -> bool:
+    return any(
+        _chain_phase(op) == "utility"
+        for op in _auto_payout_ops_for_ledger(ledger_entry_id)
+    )
+
+
+def _insufficient_balance(operation: DarajaOperation) -> bool:
+    code = str(operation.result_code or "").strip()
+    desc = f"{operation.result_desc or ''} {operation.summary or ''}".lower()
+    return code in {"1"} or "insufficient" in desc or "not enough" in desc
+
+
+def schedule_auto_payout_float_retry(operation: DarajaOperation) -> DarajaOperation | None:
+    """Auto-move float once when a payout fails on insufficient balance.
+
+    The payout went straight to Safaricom and came back short: B2B draws the
+    working bucket, B2C draws utility. Queue the matching internal transfer
+    (phase "utility") so continue_auto_payout_chain reruns the payout when it
+    lands. Runs at most once per collection — a second shortfall stays failed.
+    """
+    chain = (operation.request_payload or {}).get("auto_payout_chain") or {}
+    if chain.get("phase") != "payout":
+        return None
+    if operation.status != DarajaOperation.Status.FAILED:
+        return None
+    if not _insufficient_balance(operation):
+        return None
+    ledger_id = chain.get("ledger_entry_id")
+    monitor_id = chain.get("monitor_id")
+    if not ledger_id or not monitor_id or _float_move_step_exists(ledger_id):
+        return None
+
+    entry = LedgerEntry.objects.filter(pk=ledger_id).first()
+    monitor = CollectionMonitor.objects.filter(pk=monitor_id, is_active=True).first()
+    if not monitor or not entry:
+        return None
+
+    config = DarajaConfig.load()
+    if not config.b2b_ready:
+        logger.warning(
+            "Auto payout retry for ledger %s: float move needs B2B on Daraja setup.",
+            entry.pk,
+        )
+        return None
+    urls = callback_urls()
+    result_url = urls.get("result_url") or (config.result_url or "").strip()
+    timeout_url = urls.get("timeout_url") or (config.timeout_url or "").strip()
+    if not result_url:
+        return None
+
+    dest_type = chain.get("destination_type") or MoneyRequest.DestinationType.PHONE
+    method = float_move_for_destination(dest_type)
+    amount = operation.amount or entry.amount
+    client = DarajaClient(config)
+    try:
+        body, payload, shortcode = getattr(client, method)(
+            amount=amount,
+            result_url=result_url,
+            timeout_url=timeout_url,
+        )
+    except DarajaError as exc:
+        logger.warning("Float retry move failed for ledger %s: %s", entry.pk, exc)
+        return None
+
+    meta = {
+        "auto_payout_ledger_id": entry.pk,
+        "auto_payout_chain": _chain_payload(monitor=monitor, entry=entry, phase="utility"),
+        "float_move": method,
+        "auto_retry_after": operation.pk,
+    }
+    with transaction.atomic():
+        return DarajaOperation.objects.create(
+            kind=DarajaOperation.Kind.B2B,
+            destination=shortcode,
+            amount=amount,
+            account_ref=_FLOAT_MOVE_REFS[method],
+            request_payload={**_redact(payload), **meta},
+            summary=body.get("ResponseDescription") or "Float move queued to retry payout.",
+            collection_monitor=monitor,
+            **_ack_fields(body),
+        )
+
+
+def _money_request_float_exists(money_request_id: int) -> bool:
+    return DarajaOperation.objects.filter(
+        request_payload__float_for_money_request=money_request_id,
+    ).exists()
+
+
+def schedule_money_request_float_retry(operation: DarajaOperation) -> DarajaOperation | None:
+    """Insufficient-balance recovery for approved money-request payouts."""
+    payload = operation.request_payload or {}
+    mr_id = payload.get("money_request_id")
+    if not mr_id or payload.get("auto_payout_chain"):
+        return None
+    if operation.status != DarajaOperation.Status.FAILED:
+        return None
+    if not _insufficient_balance(operation) or _money_request_float_exists(mr_id):
+        return None
+
+    money_request = MoneyRequest.objects.filter(pk=mr_id).first()
+    if money_request is None:
+        return None
+    config = DarajaConfig.load()
+    if not config.b2b_ready:
+        logger.warning("Money request %s float retry: B2B not ready.", mr_id)
+        return None
+    urls = callback_urls()
+    result_url = urls.get("result_url") or (config.result_url or "").strip()
+    timeout_url = urls.get("timeout_url") or (config.timeout_url or "").strip()
+    if not result_url:
+        return None
+
+    method = float_move_for_destination(money_request.destination_type)
+    client = DarajaClient(config)
+    try:
+        body, move_payload, shortcode = getattr(client, method)(
+            amount=money_request.amount,
+            result_url=result_url,
+            timeout_url=timeout_url,
+        )
+    except DarajaError as exc:
+        logger.warning("Money request %s float move failed: %s", mr_id, exc)
+        return None
+
+    meta = {
+        "float_for_money_request": money_request.pk,
+        "destination_type": money_request.destination_type,
+        "auto_retry_after": operation.pk,
+    }
+    with transaction.atomic():
+        return DarajaOperation.objects.create(
+            kind=DarajaOperation.Kind.B2B,
+            destination=shortcode,
+            amount=money_request.amount,
+            account_ref=_FLOAT_MOVE_REFS[method],
+            request_payload={**_redact(move_payload), **meta},
+            summary=body.get("ResponseDescription") or "Float move queued to retry payout.",
+            **_ack_fields(body),
+        )
+
+
+def continue_money_request_float_retry(operation: DarajaOperation) -> None:
+    """After a money-request float move succeeds, re-send the payout."""
+    mr_id = (operation.request_payload or {}).get("float_for_money_request")
+    if not mr_id or operation.status != DarajaOperation.Status.SUCCESS:
+        return
+    money_request = MoneyRequest.objects.filter(pk=mr_id).first()
+    if money_request is None or money_request.status != MoneyRequest.Status.FAILED:
+        return
+    try:
+        resend_money_request_payout(money_request)
+    except (ValueError, DarajaError) as exc:
+        logger.warning("Money request %s resend failed: %s", mr_id, exc)
 
 
 def maybe_auto_payout_inbound(

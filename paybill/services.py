@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
+
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from accounts.utils import write_audit
@@ -166,11 +169,47 @@ def clear_pending_money_request_ledger(money_request: MoneyRequest) -> int:
     ).update(status=LedgerEntry.Status.FAILED)
 
 
-def money_request_by_ledger_reference() -> dict[str, MoneyRequest]:
-    """Map ledger entry references to the money request that initiated the payout."""
+def money_request_by_ledger_reference(entries) -> dict[str, MoneyRequest]:
+    """Map ledger entry references to the money request that initiated the payout.
+
+    Only fetches money requests the given entries can reference — scanning the
+    whole table per page render does not scale.
+    """
+    refs: set[str] = set()
+    request_ids: set[int] = set()
+    operation_ids: set[int] = set()
+    kinds = set(DarajaOperation.Kind.values)
+    for entry in entries:
+        if entry.money_request_id:
+            continue
+        candidates = {entry.reference or "", entry.mpesa_reference or ""}
+        reference = entry.reference or ""
+        if reference.startswith("MR-"):
+            candidates.add(reference.rsplit("-OP-", 1)[0])
+        for candidate in candidates:
+            if not candidate:
+                continue
+            refs.add(candidate[:64])
+            match = re.fullmatch(r"MR-(\d+)(?:-OP-(\d+))?", candidate)
+            if match:
+                request_ids.add(int(match.group(1)))
+                if match.group(2):
+                    operation_ids.add(int(match.group(2)))
+                continue
+            head, _sep, tail = candidate.partition("-")
+            if head in kinds and tail.isdigit():
+                operation_ids.add(int(tail))
+
     mapping: dict[str, MoneyRequest] = {}
+    if not (refs or request_ids or operation_ids):
+        return mapping
     qs = MoneyRequest.objects.select_related(
         "requester", "daraja_operation", "source_paybill"
+    ).filter(
+        Q(pk__in=request_ids)
+        | Q(daraja_operation_id__in=operation_ids)
+        | Q(mpesa_reference__in=refs)
+        | Q(daraja_operation__mpesa_reference__in=refs)
     )
     for money_request in qs:
         mapping[f"MR-{money_request.pk}"] = money_request
@@ -261,11 +300,8 @@ def reject_money_request(request, money_request: MoneyRequest) -> MoneyRequest:
     return money_request
 
 
-def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyRequest, DarajaOperation]:
-    """Approve a pending request and queue the Daraja payout."""
-    if money_request.status != MoneyRequest.Status.PENDING:
-        raise ValueError("Only pending requests can be approved.")
-
+def _money_request_payout(request, money_request: MoneyRequest):
+    """Call Daraja for the money request payout. Returns (body, payload, dest, kind)."""
     config = DarajaConfig.load()
     client = DarajaClient(config)
     urls = callback_urls(request)
@@ -283,7 +319,6 @@ def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyReq
             timeout_url=timeout_url,
         )
         kind = DarajaOperation.Kind.B2C
-        account_ref = money_request.account_ref or ""
     else:
         if not config.b2b_ready:
             raise DarajaError("Paybill/till payout is not ready. Turn on B2B on Daraja setup.")
@@ -296,7 +331,23 @@ def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyReq
             timeout_url=timeout_url,
         )
         kind = DarajaOperation.Kind.B2B
-        account_ref = money_request.account_ref or ""
+    return body, payload, dest, kind
+
+
+def _money_request_op_meta(money_request: MoneyRequest) -> dict:
+    return {
+        "money_request_id": money_request.pk,
+        "destination_type": money_request.destination_type,
+    }
+
+
+def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyRequest, DarajaOperation]:
+    """Approve a pending request and queue the Daraja payout."""
+    if money_request.status != MoneyRequest.Status.PENDING:
+        raise ValueError("Only pending requests can be approved.")
+
+    body, payload, dest, kind = _money_request_payout(request, money_request)
+    account_ref = money_request.account_ref or ""
 
     with transaction.atomic():
         operation = DarajaOperation.objects.create(
@@ -304,7 +355,7 @@ def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyReq
             destination=dest,
             amount=money_request.amount,
             account_ref=account_ref,
-            request_payload=_redact(payload),
+            request_payload={**_redact(payload), **_money_request_op_meta(money_request)},
             summary=body.get("ResponseDescription") or "Payout queued.",
             created_by=request.user,
             **_ack_fields(body),
@@ -341,6 +392,29 @@ def approve_and_transfer(request, money_request: MoneyRequest) -> tuple[MoneyReq
         },
     )
     return money_request, operation
+
+
+def resend_money_request_payout(money_request: MoneyRequest, *, created_by=None) -> DarajaOperation:
+    """Re-queue the payout after an automatic float move topped up the debit bucket."""
+    if money_request.status != MoneyRequest.Status.FAILED:
+        raise ValueError("Only failed requests can be resent after a float move.")
+    body, payload, dest, kind = _money_request_payout(None, money_request)
+    with transaction.atomic():
+        operation = DarajaOperation.objects.create(
+            kind=kind,
+            destination=dest,
+            amount=money_request.amount,
+            account_ref=money_request.account_ref or "",
+            request_payload={**_redact(payload), **_money_request_op_meta(money_request)},
+            summary=body.get("ResponseDescription") or "Payout re-queued after float move.",
+            created_by=created_by,
+            **_ack_fields(body),
+        )
+        money_request.status = MoneyRequest.Status.APPROVED
+        money_request.daraja_operation = operation
+        money_request.save(update_fields=["status", "daraja_operation", "updated_at"])
+        ensure_money_request_ledger_entry(money_request, operation)
+    return operation
 
 
 def sync_money_request_from_operation(operation: DarajaOperation) -> MoneyRequest | None:

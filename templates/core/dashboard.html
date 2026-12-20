@@ -239,6 +239,7 @@
         data-auto-refresh="{% if hub_balance.ready %}1{% else %}0{% endif %}"
         data-watch="{% if hub_balance.watch %}1{% endif %}"
         data-max-utility="{% if hub_balance.utility_amount is not None %}{{ hub_balance.utility_amount }}{% endif %}"
+        data-max-working="{% if hub_balance.working_amount is not None %}{{ hub_balance.working_amount }}{% endif %}"
         data-transfer-ready="{% if hub_balance.transfer_ready %}1{% else %}0{% endif %}"
       >
         <header class="account-dashboard-head">
@@ -263,7 +264,10 @@
           <article class="balance-card balance-card--utility">
             <div class="balance-card-icon" aria-hidden="true">U</div>
             <div class="balance-card-body">
-              <p class="balance-card-label">Utility</p>
+              <div class="balance-card-text">
+                <p class="balance-card-label">Utility</p>
+                <p class="balance-card-caption">Collections &amp; phone payouts</p>
+              </div>
               <p class="balance-card-amount">
                 <span class="balance-card-currency" data-utility-currency>
                   {% if hub_balance.utility_amount is not None %}{{ hub_balance.utility_currency }}{% else %}KES{% endif %}
@@ -272,14 +276,16 @@
                   {% if hub_balance.utility_amount is not None %}{{ hub_balance.utility_amount|floatformat:2 }}{% else %}—{% endif %}
                 </span>
               </p>
-              <p class="balance-card-caption">STK collections</p>
             </div>
           </article>
 
           <article class="balance-card balance-card--working">
             <div class="balance-card-icon" aria-hidden="true">W</div>
             <div class="balance-card-body">
-              <p class="balance-card-label">Working</p>
+              <div class="balance-card-text">
+                <p class="balance-card-label">Working</p>
+                <p class="balance-card-caption">Paybill &amp; till payouts</p>
+              </div>
               <p class="balance-card-amount">
                 <span class="balance-card-currency" data-working-currency>
                   {% if hub_balance.working_amount is not None %}{{ hub_balance.working_currency }}{% else %}KES{% endif %}
@@ -288,7 +294,6 @@
                   {% if hub_balance.working_amount is not None %}{{ hub_balance.working_amount|floatformat:2 }}{% else %}—{% endif %}
                 </span>
               </p>
-              <p class="balance-card-caption">Available for payout</p>
             </div>
           </article>
         </div>
@@ -301,39 +306,68 @@
         <div class="account-action-card">
           {% if hub_balance.transfer_ready %}
             <p class="account-action-title">Move float</p>
-            <form method="post" class="account-transfer-row" data-utility-transfer-form>
+            <form method="post" data-utility-transfer-form>
               {% csrf_token %}
               <input type="hidden" name="intent" value="utility-transfer">
-              <label class="account-transfer-field">
-                <span class="visually-hidden">Amount</span>
-                <input
-                  type="number"
-                  name="{{ utility_transfer_form.amount.name }}"
-                  id="{{ utility_transfer_form.amount.id_for_label }}"
-                  class="field"
-                  min="1"
-                  step="1"
-                  inputmode="numeric"
-                  placeholder="Amount (KES)"
-                  data-utility-amount
-                  {% if hub_balance.utility_amount %}max="{{ hub_balance.utility_amount }}"{% endif %}
-                >
-              </label>
-              <button
-                type="submit"
-                class="btn btn-primary"
-                data-utility-submit
-                {% if not hub_balance.utility_amount %}disabled{% endif %}
-              >Move to working</button>
-              <button
-                type="button"
-                class="btn btn-ghost btn-small"
-                data-utility-max
-                {% if not hub_balance.utility_amount %}disabled{% endif %}
-              >Move all</button>
-              {% if utility_transfer_form.amount.errors %}
-                <p class="field-error account-transfer-error">{{ utility_transfer_form.amount.errors|join:", " }}</p>
-              {% endif %}
+              <div class="transfer-direction" role="radiogroup" aria-label="Float direction">
+                <label class="transfer-direction-option">
+                  <input
+                    type="radio"
+                    name="{{ utility_transfer_form.direction.name }}"
+                    value="to_working"
+                    checked
+                    data-transfer-direction
+                  >
+                  <span class="transfer-direction-label">
+                    <span class="transfer-direction-route">Utility <span aria-hidden="true">&rarr;</span> Working</span>
+                    <span class="transfer-direction-hint">Top up B2B payout float</span>
+                  </span>
+                </label>
+                <label class="transfer-direction-option">
+                  <input
+                    type="radio"
+                    name="{{ utility_transfer_form.direction.name }}"
+                    value="to_utility"
+                    data-transfer-direction
+                  >
+                  <span class="transfer-direction-label">
+                    <span class="transfer-direction-route">Working <span aria-hidden="true">&rarr;</span> Utility</span>
+                    <span class="transfer-direction-hint">Top up phone payout float</span>
+                  </span>
+                </label>
+              </div>
+              <div class="account-transfer-row">
+                <label class="account-transfer-field">
+                  <span class="visually-hidden">Amount</span>
+                  <input
+                    type="number"
+                    name="{{ utility_transfer_form.amount.name }}"
+                    id="{{ utility_transfer_form.amount.id_for_label }}"
+                    class="field"
+                    min="1"
+                    step="1"
+                    inputmode="numeric"
+                    placeholder="Amount (KES)"
+                    data-utility-amount
+                    {% if hub_balance.utility_amount %}max="{{ hub_balance.utility_amount }}"{% endif %}
+                  >
+                </label>
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  data-utility-submit
+                  {% if not hub_balance.utility_amount %}disabled{% endif %}
+                >Move to working</button>
+                <button
+                  type="button"
+                  class="btn btn-ghost btn-small"
+                  data-utility-max
+                  {% if not hub_balance.utility_amount %}disabled{% endif %}
+                >Move all</button>
+                {% if utility_transfer_form.amount.errors %}
+                  <p class="field-error account-transfer-error">{{ utility_transfer_form.amount.errors|join:", " }}</p>
+                {% endif %}
+              </div>
             </form>
           {% elif not hub_balance.ready %}
             <p class="account-dashboard-note muted">
@@ -345,7 +379,7 @@
                 {{ hub_balance.transfer_blockers.0 }}
                 <a href="{% url 'core:daraja' %}#balance">Fix on Daraja setup</a>
               {% else %}
-                <a href="{% url 'core:daraja' %}#payouts">Enable B2B</a> to move utility float.
+                <a href="{% url 'core:daraja' %}#payouts">Enable B2B</a> to move float between buckets.
               {% endif %}
             </p>
           {% endif %}
@@ -375,5 +409,14 @@
         </article>
       </section>
     {% endif %}
+
+    <div
+      class="transactions-page"
+      x-data="{ transferDetail: null }"
+      @keydown.escape.window="transferDetail = null"
+      @open-transfer-detail.window="transferDetail = $event.detail"
+    >
+      {% include "paybill/transactions_sections.html" %}
+    </div>
   {% endif %}
 {% endblock %}

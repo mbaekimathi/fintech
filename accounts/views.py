@@ -1,10 +1,13 @@
 from django.contrib import messages
 from django.contrib.auth import login, logout, update_session_auth_hash
+from decimal import Decimal, InvalidOperation
+
 from django.contrib.auth.decorators import login_required
 from django.db.models import Q
-from django.http import HttpResponseRedirect, JsonResponse
+from django.http import HttpResponse, HttpResponseRedirect, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
+from django.views import View
 from django.views.decorators.http import require_POST
 from django.views.generic import CreateView, FormView, ListView, TemplateView, UpdateView
 
@@ -20,7 +23,7 @@ from accounts.forms import (
     ProfileRevealPasswordForm,
 )
 from accounts.mixins import ApprovedRequiredMixin, RoleRequiredMixin
-from accounts.models import EmployeeSalary, User
+from accounts.models import EmployeeSalary, SalaryAdvance, SalaryPayment, User
 from accounts.role_switch import clear_view_as_role, set_view_as_role
 from accounts.role_urls import role_to_slug, set_current_role_slug, workspace_url
 from accounts.utils import client_ip, write_audit
@@ -245,36 +248,6 @@ class ProfileView(ApprovedRequiredMixin, TemplateView):
         return redirect("accounts:profile")
 
 
-class UserDirectoryView(RoleRequiredMixin, ListView):
-    template_name = "accounts/users.html"
-    context_object_name = "people"
-    required_activity = "manage_people"
-    paginate_by = 25
-
-    def get_queryset(self):
-        qs = User.objects.all().select_related("approved_by")
-        status = self.request.GET.get("status")
-        if status == "pending":
-            qs = qs.filter(Q(is_approved=False) | Q(role=User.Role.PENDING_APPROVAL), is_active=True)
-        elif status == "active":
-            qs = qs.filter(is_approved=True, is_active=True).exclude(role=User.Role.PENDING_APPROVAL)
-        return qs
-
-    def get_context_data(self, **kwargs):
-        context = super().get_context_data(**kwargs)
-        context["pending_count"] = (
-            User.objects.filter(is_active=True)
-            .filter(Q(is_approved=False) | Q(role=User.Role.PENDING_APPROVAL))
-            .count()
-        )
-        context["approval_choices"] = (
-            (True, "Approved"),
-            (False, "Pending approval"),
-        )
-        context["status"] = self.request.GET.get("status", "all")
-        return context
-
-
 class HRView(RoleRequiredMixin, ListView):
     template_name = "accounts/hr.html"
     context_object_name = "employees"
@@ -282,11 +255,7 @@ class HRView(RoleRequiredMixin, ListView):
     paginate_by = 25
 
     def get_queryset(self):
-        return (
-            User.objects.filter(is_active=True)
-            .exclude(role__in=[User.Role.CLIENT, User.Role.PENDING_APPROVAL])
-            .order_by("staff_code")
-        )
+        return User.objects.exclude(role=User.Role.CLIENT).order_by("staff_code")
 
 
 class HRPendingApprovalsView(RoleRequiredMixin, ListView):
@@ -309,22 +278,12 @@ class HRPendingApprovalsView(RoleRequiredMixin, ListView):
         return context
 
 
-class HREmployeeManagementView(RoleRequiredMixin, ListView):
-    template_name = "accounts/hr_employees.html"
-    context_object_name = "employees"
-    required_activity = "manage_hr"
-    paginate_by = 25
-
-    def get_queryset(self):
-        return User.objects.exclude(role=User.Role.CLIENT).order_by("staff_code")
-
-
 class HREmployeeEditView(RoleRequiredMixin, UpdateView):
     template_name = "accounts/hr_employee_edit.html"
     form_class = EmployeeEditForm
     context_object_name = "employee"
     required_activity = "manage_hr"
-    success_url = reverse_lazy("accounts:hr-employees")
+    success_url = reverse_lazy("accounts:hr")
 
     def get_queryset(self):
         return User.objects.exclude(role=User.Role.CLIENT)
@@ -336,7 +295,11 @@ class HREmployeeEditView(RoleRequiredMixin, UpdateView):
             "hr.employee.update",
             object_type="user",
             object_id=self.object.pk,
-            detail={"staff_code": self.object.staff_code},
+            detail={
+                "staff_code": self.object.staff_code,
+                "password_reset": bool(form.cleaned_data.get("new_password1")),
+                "approval_password_reset": bool(form.cleaned_data.get("new_approval_password1")),
+            },
         )
         messages.success(self.request, f"Updated {self.object.staff_code}.")
         return response
@@ -516,6 +479,400 @@ class HRSalaryUpdateView(RoleRequiredMixin, UpdateView):
         return response
 
 
+def _payslip_context(employee):
+    return {
+        "payslip_employee": employee,
+        "salary": getattr(employee, "salary", None),
+    }
+
+
+def _advance_context(employee):
+    """Ledger of advance registrations and monthly deductions for an employee."""
+    advances = list(
+        employee.salary_advances.prefetch_related("payments__paid_by")
+    )
+    ledger = []
+    for adv in advances:
+        detail = f"{adv.currency} {adv.monthly_deduction:,.2f} deducted monthly"
+        if adv.note:
+            detail += f" · {adv.note}"
+        ledger.append(
+            {
+                "date": adv.created_at,
+                "kind": "ADVANCE",
+                "detail": detail,
+                "currency": adv.currency,
+                "amount": adv.amount,
+                "credit": True,
+                "balance": adv.amount,
+                "by": adv.registered_by,
+            }
+        )
+        running = adv.amount
+        for payment in sorted(adv.payments.all(), key=lambda p: p.created_at):
+            running -= payment.advance_deduction
+            detail = "Salary payment"
+            if payment.note:
+                detail += f" · {payment.note}"
+            if payment.reference:
+                detail += f" · ref {payment.reference}"
+            ledger.append(
+                {
+                    "date": payment.created_at,
+                    "kind": "DEDUCTION",
+                    "detail": detail,
+                    "currency": adv.currency,
+                    "amount": payment.advance_deduction,
+                    "credit": False,
+                    "balance": running,
+                    "by": payment.paid_by,
+                }
+            )
+    ledger.sort(key=lambda entry: entry["date"], reverse=True)
+
+    totals = None
+    if advances:
+        advanced = sum(a.amount for a in advances)
+        repaid = sum(a.amount - a.remaining_balance for a in advances)
+        totals = {
+            "currency": advances[0].currency,
+            "advanced": advanced,
+            "repaid": repaid,
+            "outstanding": sum(
+                a.remaining_balance for a in advances if a.is_active
+            ),
+            "repaid_pct": int((repaid / advanced) * 100) if advanced else 0,
+        }
+    return {
+        "advance": next((a for a in advances if a.is_active), None),
+        "advance_ledger": ledger,
+        "advance_totals": totals,
+    }
+
+
+class PayslipView(ApprovedRequiredMixin, TemplateView):
+    """HR roles see the employee list; everyone else sees their own payslip."""
+
+    def get_template_names(self):
+        if self.request.user.can_manage_hr():
+            return ["accounts/payslip_list.html"]
+        return ["accounts/payslip.html"]
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        user = self.request.user
+        if user.can_manage_hr():
+            context["staff_rows"] = [
+                _payslip_context(person)
+                for person in _active_staff_qs().select_related("salary")
+            ]
+            context["my_payslip_url"] = reverse(
+                "accounts:hr-payslip", args=[user.pk]
+            )
+        else:
+            context.update(_payslip_context(user))
+            context["own_payslip"] = True
+            context.update(_advance_context(user))
+        return context
+
+
+class HRStaffPayslipView(RoleRequiredMixin, TemplateView):
+    template_name = "accounts/payslip.html"
+    required_activity = "manage_hr"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        employee = get_object_or_404(
+            _active_staff_qs().select_related("salary"), pk=self.kwargs["pk"]
+        )
+        context.update(_payslip_context(employee))
+        context["own_payslip"] = employee == self.request.user
+        context["back_to_list"] = True
+        context["payments"] = employee.salary_payments.select_related("paid_by")
+        context.update(_advance_context(employee))
+        advance = context["advance"]
+        if advance and context["salary"]:
+            context["suggested_net"] = context["salary"].amount - advance.next_deduction
+        return context
+
+
+class SalaryPayView(RoleRequiredMixin, View):
+    required_activity = "manage_hr"
+
+    def post(self, request, pk):
+        employee = get_object_or_404(_active_staff_qs().select_related("salary"), pk=pk)
+        salary = getattr(employee, "salary", None)
+        if not salary:
+            messages.error(request, "Register a salary package before paying.")
+            return redirect("accounts:hr-payslip", pk=pk)
+        try:
+            amount = Decimal(request.POST.get("amount", "")).quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            amount = None
+        if amount is None or amount <= 0:
+            messages.error(request, "Enter a valid payment amount.")
+            return redirect("accounts:hr-payslip", pk=pk)
+        payment = SalaryPayment(
+            employee=employee,
+            amount=amount,
+            currency=salary.currency,
+            reference_gross=salary.amount,
+            reference=(request.POST.get("reference") or "").strip()[:64],
+            note=(request.POST.get("note") or "").strip()[:255],
+            paid_by=request.user,
+        )
+        if request.POST.get("deduct_advance"):
+            advance = (
+                employee.salary_advances.filter(is_active=True)
+                .order_by("created_at")
+                .first()
+            )
+            if advance:
+                deduction = advance.next_deduction
+                payment.advance = advance
+                payment.advance_deduction = deduction
+                advance.remaining_balance -= deduction
+                if advance.remaining_balance <= 0:
+                    advance.remaining_balance = Decimal("0.00")
+                    advance.is_active = False
+                advance.save()
+        payment.save()
+        write_audit(
+            request,
+            "hr.salary.pay",
+            object_type="salary_payment",
+            object_id=payment.pk,
+            detail={
+                "staff_code": employee.staff_code,
+                "amount": str(amount),
+                "advance_deduction": str(payment.advance_deduction),
+                "label": payment.payment_label,
+            },
+        )
+        messages.success(
+            request,
+            f"Recorded {payment.payment_label.lower()} of {payment.currency} {amount}.",
+        )
+        return redirect("accounts:hr-payslip", pk=pk)
+
+
+class SalaryAdvanceView(RoleRequiredMixin, View):
+    required_activity = "manage_hr"
+
+    def post(self, request, pk):
+        employee = get_object_or_404(_active_staff_qs().select_related("salary"), pk=pk)
+        salary = getattr(employee, "salary", None)
+        if not salary:
+            messages.error(request, "Register a salary package before an advance.")
+            return redirect("accounts:hr-payslip", pk=pk)
+        if employee.salary_advances.filter(is_active=True).exists():
+            messages.error(request, "An advance is already active for this employee.")
+            return redirect("accounts:hr-payslip", pk=pk)
+
+        def _decimal(key):
+            try:
+                return Decimal(request.POST.get(key, "")).quantize(Decimal("0.01"))
+            except (InvalidOperation, ValueError):
+                return None
+
+        amount = _decimal("advance_amount")
+        monthly = _decimal("monthly_deduction")
+        if not amount or amount <= 0 or not monthly or monthly <= 0:
+            messages.error(request, "Enter a valid advance amount and monthly deduction.")
+            return redirect("accounts:hr-payslip", pk=pk)
+        advance = SalaryAdvance.objects.create(
+            employee=employee,
+            amount=amount,
+            monthly_deduction=monthly,
+            remaining_balance=amount,
+            currency=salary.currency,
+            note=(request.POST.get("note") or "").strip()[:255],
+            registered_by=request.user,
+        )
+        write_audit(
+            request,
+            "hr.salary.advance",
+            object_type="salary_advance",
+            object_id=advance.pk,
+            detail={
+                "staff_code": employee.staff_code,
+                "amount": str(amount),
+                "monthly_deduction": str(monthly),
+            },
+        )
+        messages.success(
+            request,
+            f"Advance of {advance.currency} {amount} registered — {advance.currency} {monthly} deducted monthly.",
+        )
+        return redirect("accounts:hr-payslip", pk=pk)
+
+
+def _get_salary_payment(pk: int, payment_id: int):
+    employee = get_object_or_404(
+        _active_staff_qs().select_related("salary"), pk=pk
+    )
+    payment = get_object_or_404(
+        employee.salary_payments.select_related("paid_by"), pk=payment_id
+    )
+    return employee, payment
+
+
+class SalaryPaymentSlipView(RoleRequiredMixin, TemplateView):
+    template_name = "accounts/salary_payment_slip.html"
+    required_activity = "manage_hr"
+
+    def get_context_data(self, **kwargs):
+        context = super().get_context_data(**kwargs)
+        employee, payment = _get_salary_payment(
+            self.kwargs["pk"], self.kwargs["payment_id"]
+        )
+        context["payslip_employee"] = employee
+        context["salary"] = getattr(employee, "salary", None)
+        context["payment"] = payment
+        return context
+
+
+class SalaryPaymentPdfView(RoleRequiredMixin, View):
+    required_activity = "manage_hr"
+
+    def get(self, request, pk, payment_id):
+        employee, payment = _get_salary_payment(pk, payment_id)
+        pdf = _payment_pdf_bytes(employee, getattr(employee, "salary", None), payment)
+        response = HttpResponse(pdf, content_type="application/pdf")
+        response["Content-Disposition"] = (
+            f'attachment; filename="payslip-{employee.staff_code}-{payment.pk}.pdf"'
+        )
+        return response
+
+
+def _payment_pdf_bytes(employee, salary, payment) -> bytes:
+    from io import BytesIO
+
+    from reportlab.lib.colors import HexColor
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.units import mm
+    from reportlab.pdfgen import canvas
+
+    teal = HexColor("#0d7377")
+    teal_deep = HexColor("#0a5c5f")
+    violet = HexColor("#6366f1")
+    ink = HexColor("#0c1624")
+    muted = HexColor("#64748b")
+    line = HexColor("#dfe6ef")
+    tint = HexColor("#f0f7f6")
+
+    name = employee.get_full_name() or employee.email
+    buf = BytesIO()
+    c = canvas.Canvas(buf, pagesize=A4)
+    width, height = A4
+
+    band_h = 30 * mm
+    c.setFillColor(teal)
+    c.rect(0, height - band_h, width, band_h, fill=1, stroke=0)
+    c.setFillColor(violet)
+    c.rect(0, height - band_h - 1.6 * mm, width, 1.6 * mm, fill=1, stroke=0)
+
+    c.setFillColor(HexColor("#ffffff"))
+    c.setFont("Helvetica-Bold", 20)
+    c.drawString(20 * mm, height - 16 * mm, "PAYSLIP")
+    c.setFont("Helvetica", 10)
+    c.drawRightString(width - 20 * mm, height - 16 * mm, "NEXUS Ledger")
+    c.setFont("Helvetica", 9)
+    c.setFillColor(HexColor("#cdeceb"))
+    c.drawRightString(
+        width - 20 * mm,
+        height - 22 * mm,
+        payment.created_at.strftime("%d %b %Y %H:%M"),
+    )
+    c.drawString(
+        20 * mm, height - 22 * mm, payment.created_at.strftime("Period · %B %Y")
+    )
+
+    y = height - band_h - 12 * mm
+    c.setFillColor(ink)
+    c.setFont("Helvetica-Bold", 13)
+    c.drawString(20 * mm, y, name)
+    y -= 5 * mm
+    c.setFont("Helvetica", 9)
+    c.setFillColor(muted)
+    subtitle = employee.get_role_display()
+    if employee.department:
+        subtitle += f" · {employee.department}"
+    c.drawString(20 * mm, y, subtitle)
+
+    y -= 8 * mm
+    c.setFillColor(tint)
+    c.roundRect(20 * mm, y - 3 * mm, width - 40 * mm, 11 * mm, 2 * mm, fill=1, stroke=0)
+    c.setFillColor(teal_deep)
+    c.setFont("Helvetica-Bold", 9)
+    c.drawString(24 * mm, y, "AMOUNT PAID")
+    c.setFont("Helvetica-Bold", 12)
+    c.drawRightString(
+        width - 24 * mm, y, f"{payment.currency} {payment.amount:,.2f}"
+    )
+    y -= 3 * mm
+
+    def rule():
+        nonlocal y
+        y -= 4 * mm
+        c.setStrokeColor(line)
+        c.setLineWidth(0.6)
+        c.line(20 * mm, y, width - 20 * mm, y)
+        y -= 1 * mm
+
+    def row(label, value, *, bold=False, accent=False, y_gap=7):
+        nonlocal y
+        y -= y_gap * mm
+        c.setFillColor(muted)
+        c.setFont("Helvetica", 9)
+        c.drawString(22 * mm, y, label)
+        c.setFillColor(teal_deep if accent else ink)
+        c.setFont("Helvetica-Bold" if bold or accent else "Helvetica", 10)
+        c.drawRightString(width - 22 * mm, y, value)
+
+    rule()
+    row("Basic salary", f"{salary.currency} {salary.basic_salary:,.2f}")
+    row("Gross pay", f"{salary.currency} {salary.amount:,.2f}", bold=True)
+    if payment.advance_deduction:
+        row(
+            "Advance deduction",
+            f"-{payment.currency} {payment.advance_deduction:,.2f}",
+        )
+    row("Payment type", payment.payment_label)
+    row("Reference", payment.reference or "—")
+    if payment.note:
+        row("Note", payment.note)
+    row("Paid on", payment.created_at.strftime("%d %b %Y %H:%M"))
+    if payment.paid_by:
+        row(
+            "Recorded by",
+            payment.paid_by.get_full_name() or payment.paid_by.email,
+        )
+
+    rule()
+    row("National ID / passport", salary.national_id or "—")
+    row("KRA PIN", salary.kra_pin or "—")
+    row("NSSF number", salary.nssf_number or "—")
+    row("SHIF / SHA number", salary.shif_number or "—")
+    payout = salary.get_payment_method_display()
+    if salary.payment_method == salary.PaymentMethod.BANK and salary.bank_name:
+        payout += f" · {salary.bank_name}"
+        if salary.bank_branch:
+            payout += f", {salary.bank_branch}"
+    elif salary.payment_method == salary.PaymentMethod.MPESA and salary.mpesa_number:
+        payout += f" · {salary.mpesa_number}"
+    row("Payout method", payout)
+
+    c.setFont("Helvetica", 8)
+    c.setFillColor(muted)
+    c.drawCentredString(
+        width / 2, 15 * mm, "Generated by NEXUS Ledger · registered salary package"
+    )
+    c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
 @login_required
 @require_POST
 def approve_user(request, pk):
@@ -528,12 +885,12 @@ def set_approval(request, pk):
     raw = str(request.POST.get("is_approved", "")).strip().lower()
     if raw not in {"1", "0", "true", "false"}:
         messages.error(request, "Unknown approval status.")
-        return redirect(_safe_next(request, reverse("accounts:users")))
+        return redirect(_safe_next(request, reverse("accounts:hr-pending")))
     return _set_user_approval(request, pk, approved=raw in {"1", "true"})
 
 
 def _set_user_approval(request, pk, *, approved: bool):
-    fallback = reverse("accounts:users")
+    fallback = reverse("accounts:hr-pending")
     next_url = _safe_next(request, fallback)
     if not (request.user.can_manage_users() or request.user.can_manage_hr()):
         messages.error(request, "You do not have permission to change approval.")
@@ -571,7 +928,7 @@ def _set_user_approval(request, pk, *, approved: bool):
 @login_required
 @require_POST
 def set_role(request, pk):
-    fallback = reverse("accounts:users")
+    fallback = reverse("accounts:hr-pending")
     next_url = _safe_next(request, fallback)
     if not (request.user.can_manage_users() or request.user.can_manage_hr()):
         messages.error(request, "You do not have permission to change roles.")

@@ -442,8 +442,16 @@ class DarajaClient:
             error_context="b2b",
         ), payload, dest
 
-    def utility_to_working(self, *, amount, result_url: str, timeout_url: str) -> dict:
-        """Move float from the paybill utility account to the working capital account."""
+    def float_move(
+        self,
+        *,
+        command_id: str,
+        remarks: str,
+        amount,
+        result_url: str,
+        timeout_url: str,
+    ) -> dict:
+        """Move float between the org's utility and working (MMF) accounts."""
         blockers = utility_transfer_blockers(self.config)
         if blockers:
             raise DarajaError(blockers[0])
@@ -452,14 +460,14 @@ class DarajaClient:
         payload = {
             "Initiator": self.config.initiator_name,
             "SecurityCredential": self._security_credential(),
-            "CommandID": "BusinessTransferFromUtilityToMMF",
+            "CommandID": command_id,
             "SenderIdentifierType": "4",
             "RecieverIdentifierType": "4",
             "Amount": whole_kes(amount),
             "PartyA": shortcode,
             "PartyB": shortcode,
             "AccountReference": reference,
-            "Remarks": "Utility to working"[:100],
+            "Remarks": remarks[:100],
             "QueueTimeOutURL": self._callback(self.config.timeout_url, timeout_url),
             "ResultURL": self._callback(self.config.result_url, result_url),
         }
@@ -468,3 +476,23 @@ class DarajaClient:
             payload,
             error_context="utility",
         ), payload, shortcode
+
+    def utility_to_working(self, *, amount, result_url: str, timeout_url: str) -> dict:
+        """Move float from the paybill utility account to the working capital account."""
+        return self.float_move(
+            command_id="BusinessTransferFromUtilityToMMF",
+            remarks="Utility to working",
+            amount=amount,
+            result_url=result_url,
+            timeout_url=timeout_url,
+        )
+
+    def working_to_utility(self, *, amount, result_url: str, timeout_url: str) -> dict:
+        """Move float from the working (MMF) account back to the utility account."""
+        return self.float_move(
+            command_id="BusinessTransferFromMMFToUtility",
+            remarks="Working to utility",
+            amount=amount,
+            result_url=result_url,
+            timeout_url=timeout_url,
+        )

@@ -116,6 +116,11 @@ class User(AbstractUser):
         name = self.get_full_name() or self.email
         return f"{self.staff_code} · {name}"
 
+    def refresh_from_db(self, *args, **kwargs):
+        super().refresh_from_db(*args, **kwargs)
+        self.__dict__.pop("permissions", None)
+        self.__dict__.pop("_permission_flags", None)
+
     @property
     def effective_role(self) -> str:
         """Active role for this request (session switch) or the stored role."""
@@ -171,6 +176,9 @@ class User(AbstractUser):
 
     def can_manage_ledger(self) -> bool:
         return self.has_activity("manage_ledger")
+
+    def can_manage_suppliers(self) -> bool:
+        return self.has_activity("manage_suppliers")
 
     def can_manage_integrations(self) -> bool:
         return self.has_activity("manage_integrations")
@@ -249,6 +257,7 @@ class EmployeePermissions(models.Model):
     manage_people = MysqlBooleanEnumField(default=False)
     manage_hr = MysqlBooleanEnumField(default=False)
     manage_ledger = MysqlBooleanEnumField(default=False)
+    manage_suppliers = MysqlBooleanEnumField(default=False)
     manage_daraja = MysqlBooleanEnumField(default=False)
     view_hub_balance = MysqlBooleanEnumField(default=False)
     manage_integrations = MysqlBooleanEnumField(default=False)
@@ -261,6 +270,12 @@ class EmployeePermissions(models.Model):
 
     def __str__(self):
         return f"Permissions · {self.user.staff_code}"
+
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+        user = self.__dict__.get("user")
+        if user is not None:
+            user._permission_flags = self.as_flags()
 
     @staticmethod
     def _flag(value) -> bool:
@@ -281,6 +296,7 @@ class EmployeePermissions(models.Model):
             "manage_people": self._flag(self.manage_people),
             "manage_hr": self._flag(self.manage_hr),
             "manage_ledger": self._flag(self.manage_ledger),
+            "manage_suppliers": self._flag(self.manage_suppliers),
             "manage_daraja": self._flag(self.manage_daraja),
             "view_hub_balance": self._flag(self.view_hub_balance),
             "manage_integrations": self._flag(self.manage_integrations),
@@ -326,10 +342,7 @@ class EmployeeSalary(models.Model):
         related_name="salary",
     )
     basic_salary = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    house_allowance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    transport_allowance = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    other_allowances = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    # Gross cash pay (basic + allowances). Kept for list/admin compatibility.
+    # Gross cash pay (mirrors basic_salary). Kept for list/admin compatibility.
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     currency = models.CharField(max_length=3, default="KES")
 
@@ -337,17 +350,6 @@ class EmployeeSalary(models.Model):
     kra_pin = models.CharField("KRA PIN", max_length=11, blank=True)
     nssf_number = models.CharField("NSSF number", max_length=20, blank=True)
     shif_number = models.CharField("SHIF / SHA number", max_length=20, blank=True)
-
-    is_resident = models.BooleanField(default=True)
-    is_person_with_disability = models.BooleanField(
-        "person with disability (PWD)",
-        default=False,
-    )
-    pwd_exemption_certificate = models.CharField(
-        "PWD IT exemption certificate",
-        max_length=40,
-        blank=True,
-    )
 
     payment_method = models.CharField(
         max_length=10,
@@ -378,30 +380,8 @@ class EmployeeSalary(models.Model):
     def __str__(self):
         return f"{self.employee.staff_code} · {self.currency} {self.amount}"
 
-    def compute_gross(self):
-        from accounts.kenya_payroll import gross_pay
-
-        return gross_pay(
-            self.basic_salary,
-            self.house_allowance,
-            self.transport_allowance,
-            self.other_allowances,
-        )
-
-    def statutory_estimate(self):
-        from accounts.kenya_payroll import estimate_statutory
-
-        return estimate_statutory(
-            basic_salary=self.basic_salary,
-            house_allowance=self.house_allowance,
-            transport_allowance=self.transport_allowance,
-            other_allowances=self.other_allowances,
-            is_resident=self.is_resident,
-            is_person_with_disability=self.is_person_with_disability,
-        )
-
     def save(self, *args, **kwargs):
-        self.amount = self.compute_gross()
+        self.amount = self.basic_salary
         if self.kra_pin:
             self.kra_pin = self.kra_pin.strip().upper()
         if self.currency:
@@ -418,3 +398,87 @@ class EmployeeSalary(models.Model):
             self.bank_account_number = ""
             self.mpesa_number = ""
         super().save(*args, **kwargs)
+
+
+class SalaryPayment(models.Model):
+    """A salary payout recorded against an employee's registered package."""
+
+    employee = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="salary_payments",
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=3, default="KES")
+    # Gross registered at pay time so the full/partial label survives later edits.
+    reference_gross = models.DecimalField(max_digits=14, decimal_places=2)
+    reference = models.CharField("reference number", max_length=64, blank=True)
+    note = models.CharField(max_length=255, blank=True)
+    advance = models.ForeignKey(
+        "SalaryAdvance",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="payments",
+    )
+    advance_deduction = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    paid_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="salary_payments_recorded",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "salary payment"
+        verbose_name_plural = "salary payments"
+
+    def __str__(self):
+        return f"{self.employee.staff_code} · {self.currency} {self.amount} · {self.created_at:%Y-%m-%d}"
+
+    @property
+    def is_full_payment(self) -> bool:
+        return self.amount >= self.reference_gross
+
+    @property
+    def payment_label(self) -> str:
+        return "FULL PAYMENT" if self.is_full_payment else "PARTIAL PAYMENT"
+
+
+class SalaryAdvance(models.Model):
+    """Salary advance repaid through fixed monthly deductions from pay."""
+
+    employee = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="salary_advances",
+    )
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    monthly_deduction = models.DecimalField(max_digits=14, decimal_places=2)
+    remaining_balance = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=3, default="KES")
+    note = models.CharField(max_length=255, blank=True)
+    is_active = models.BooleanField(default=True)
+    registered_by = models.ForeignKey(
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="salary_advances_registered",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        verbose_name = "salary advance"
+        verbose_name_plural = "salary advances"
+
+    def __str__(self):
+        return f"{self.employee.staff_code} · {self.currency} {self.remaining_balance} of {self.amount}"
+
+    @property
+    def next_deduction(self):
+        return min(self.monthly_deduction, self.remaining_balance)

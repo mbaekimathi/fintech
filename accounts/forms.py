@@ -338,6 +338,29 @@ class ProfileApprovalPasswordForm(forms.Form):
 
 
 class EmployeeEditForm(forms.ModelForm):
+    new_password1 = forms.CharField(
+        label="New login password",
+        required=False,
+        widget=NEW_PIN_WIDGET,
+        help_text="Leave blank to keep the current login password.",
+    )
+    new_password2 = forms.CharField(
+        label="Confirm new login password",
+        required=False,
+        widget=NEW_PIN_WIDGET,
+    )
+    new_approval_password1 = forms.CharField(
+        label="New approval password",
+        required=False,
+        widget=NEW_PIN_WIDGET,
+        help_text="Leave blank to keep the current approval password.",
+    )
+    new_approval_password2 = forms.CharField(
+        label="Confirm new approval password",
+        required=False,
+        widget=NEW_PIN_WIDGET,
+    )
+
     class Meta:
         model = User
         fields = ("first_name", "last_name", "email", "phone", "department", "is_active")
@@ -371,59 +394,80 @@ class EmployeeEditForm(forms.ModelForm):
             raise ValidationError("That email is already in use.")
         return email
 
+    def clean_new_password1(self):
+        password = (self.cleaned_data.get("new_password1") or "").strip()
+        if password:
+            validate_password(password, self.instance)
+        return password
+
+    def clean_new_approval_password1(self):
+        password = (self.cleaned_data.get("new_approval_password1") or "").strip()
+        if password and (not password.isdigit() or len(password) != 6):
+            raise ValidationError("Enter a 6-digit approval password.")
+        return password
+
+    def clean_new_approval_password2(self):
+        return (self.cleaned_data.get("new_approval_password2") or "").strip()
+
+    def clean(self):
+        cleaned = super().clean()
+        new_password1 = cleaned.get("new_password1")
+        new_password2 = cleaned.get("new_password2")
+        if new_password1 != new_password2:
+            self.add_error("new_password2", "The two passwords do not match.")
+        new_approval1 = cleaned.get("new_approval_password1")
+        new_approval2 = cleaned.get("new_approval_password2")
+        if new_approval1 != new_approval2:
+            self.add_error("new_approval_password2", "The two approval passwords do not match.")
+        if new_approval1:
+            matches_login = (
+                new_approval1 == new_password1
+                if new_password1
+                else self.instance.check_password(new_approval1)
+            )
+            if matches_login:
+                self.add_error(
+                    "new_approval_password1",
+                    "Approval password must be different from the login password.",
+                )
+        return cleaned
+
+    def save(self, commit=True):
+        user = super().save(commit=False)
+        if self.cleaned_data.get("new_password1"):
+            user.set_password(self.cleaned_data["new_password1"])
+        if self.cleaned_data.get("new_approval_password1"):
+            user.set_approval_password(self.cleaned_data["new_approval_password1"])
+        if commit:
+            user.save()
+        return user
+
 
 class EmployeeSalaryForm(forms.ModelForm):
     class Meta:
         model = EmployeeSalary
         fields = (
             "basic_salary",
-            "house_allowance",
-            "transport_allowance",
-            "other_allowances",
-            "currency",
             "national_id",
             "kra_pin",
             "nssf_number",
             "shif_number",
-            "is_resident",
-            "is_person_with_disability",
-            "pwd_exemption_certificate",
             "payment_method",
             "bank_name",
             "bank_branch",
             "bank_account_number",
             "mpesa_number",
-            "notes",
         )
         widgets = {
             "basic_salary": forms.NumberInput(
-                attrs={"class": "field", "step": "0.01", "min": "0", "inputmode": "decimal", "x-model.number": "basic"}
+                attrs={"class": "field", "step": "0.01", "min": "0", "inputmode": "decimal"}
             ),
-            "house_allowance": forms.NumberInput(
-                attrs={"class": "field", "step": "0.01", "min": "0", "inputmode": "decimal", "x-model.number": "house"}
-            ),
-            "transport_allowance": forms.NumberInput(
-                attrs={
-                    "class": "field",
-                    "step": "0.01",
-                    "min": "0",
-                    "inputmode": "decimal",
-                    "x-model.number": "transport",
-                }
-            ),
-            "other_allowances": forms.NumberInput(
-                attrs={"class": "field", "step": "0.01", "min": "0", "inputmode": "decimal", "x-model.number": "other"}
-            ),
-            "currency": forms.TextInput(attrs={"class": "field", "maxlength": "3"}),
             "national_id": forms.TextInput(attrs={"class": "field", "autocomplete": "off"}),
             "kra_pin": forms.TextInput(
                 attrs={"class": "field", "maxlength": "11", "placeholder": "A000000000Z", "autocomplete": "off"}
             ),
             "nssf_number": forms.TextInput(attrs={"class": "field", "autocomplete": "off"}),
             "shif_number": forms.TextInput(attrs={"class": "field", "autocomplete": "off"}),
-            "is_resident": forms.CheckboxInput(attrs={"class": "check", "x-model": "isResident"}),
-            "is_person_with_disability": forms.CheckboxInput(attrs={"class": "check", "x-model": "isPwd"}),
-            "pwd_exemption_certificate": forms.TextInput(attrs={"class": "field", "autocomplete": "off"}),
             "payment_method": forms.Select(attrs={"class": "select", "x-model": "paymentMethod"}),
             "bank_name": forms.TextInput(attrs={"class": "field"}),
             "bank_branch": forms.TextInput(attrs={"class": "field"}),
@@ -436,74 +480,37 @@ class EmployeeSalaryForm(forms.ModelForm):
                     "autocomplete": "tel",
                 }
             ),
-            "notes": forms.TextInput(attrs={"class": "field"}),
         }
         labels = {
-            "basic_salary": "Basic salary",
-            "house_allowance": "House allowance",
-            "transport_allowance": "Transport / commuter allowance",
-            "other_allowances": "Other cash allowances",
-            "currency": "Currency",
+            "basic_salary": "Basic salary (KES)",
             "national_id": "National ID / passport",
             "kra_pin": "KRA PIN",
             "nssf_number": "NSSF number",
             "shif_number": "SHIF / SHA number",
-            "is_resident": "Tax resident in Kenya",
-            "is_person_with_disability": "Person with disability (PWD tax exemption)",
-            "pwd_exemption_certificate": "PWD IT exemption certificate number",
             "payment_method": "Payment method",
             "bank_name": "Bank name",
             "bank_branch": "Bank branch",
             "bank_account_number": "Bank account number",
             "mpesa_number": "M-Pesa number",
-            "notes": "Notes",
-        }
-        help_texts = {
-            "basic_salary": "Contractual monthly basic pay before allowances.",
-            "house_allowance": "Cash housing allowance paid with salary (not housing benefit in kind).",
-            "transport_allowance": "Monthly transport or commuter cash allowance.",
-            "other_allowances": "Airtime, leave pay, and other fixed cash allowances.",
-            "kra_pin": "11-character PIN required for PAYE / P9 / P10 filing.",
-            "nssf_number": "Member number for NSSF remittance returns.",
-            "shif_number": "Social Health Authority member number (replaces NHIF).",
-            "is_resident": "Residents receive the monthly personal relief of KES 2,400.",
-            "is_person_with_disability": "When certified, PAYE is treated as exempt on this estimate.",
-            "payment_method": "How this employee should receive net pay each month.",
-            "bank_account_number": "Account that should receive net pay.",
-            "mpesa_number": "Kenyan mobile number that should receive net pay.",
         }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.fields["currency"].required = True
         self.fields["basic_salary"].required = True
-        self.fields["kra_pin"].required = True
         self.fields["national_id"].required = True
-        self.fields["nssf_number"].required = True
-        self.fields["shif_number"].required = True
         self.fields["payment_method"].required = True
         for name in (
-            "house_allowance",
-            "transport_allowance",
-            "other_allowances",
+            "kra_pin",
+            "nssf_number",
+            "shif_number",
             "bank_name",
             "bank_branch",
             "bank_account_number",
             "mpesa_number",
         ):
             self.fields[name].required = False
-        if not self.instance.pk and not self.initial.get("currency"):
-            self.fields["currency"].initial = "KES"
         if not self.instance.pk and not self.initial.get("payment_method"):
             self.fields["payment_method"].initial = EmployeeSalary.PaymentMethod.BANK
-        if self.instance.pk and self.instance.is_person_with_disability:
-            self.fields["pwd_exemption_certificate"].required = True
-
-    def clean_currency(self):
-        currency = (self.cleaned_data.get("currency") or "").strip().upper()
-        if len(currency) != 3 or not currency.isalpha():
-            raise ValidationError("Enter a 3-letter currency code, e.g. KES.")
-        return currency
 
     def clean_basic_salary(self):
         amount = self.cleaned_data.get("basic_salary")
@@ -511,27 +518,10 @@ class EmployeeSalaryForm(forms.ModelForm):
             raise ValidationError("Basic salary must be greater than zero.")
         return amount
 
-    def _clean_non_negative(self, field_name: str):
-        amount = self.cleaned_data.get(field_name)
-        if amount is None:
-            return 0
-        if amount < 0:
-            raise ValidationError("Amount cannot be negative.")
-        return amount
-
-    def clean_house_allowance(self):
-        return self._clean_non_negative("house_allowance")
-
-    def clean_transport_allowance(self):
-        return self._clean_non_negative("transport_allowance")
-
-    def clean_other_allowances(self):
-        return self._clean_non_negative("other_allowances")
-
     def clean_kra_pin(self):
         pin = (self.cleaned_data.get("kra_pin") or "").strip().upper()
         if not pin:
-            raise ValidationError("KRA PIN is required for Kenyan payroll filing.")
+            return ""
         if len(pin) != 11 or not pin[0].isalpha() or not pin[-1].isalpha() or not pin[1:-1].isdigit():
             raise ValidationError("Enter a valid KRA PIN, e.g. A123456789Z.")
         return pin
@@ -547,7 +537,7 @@ class EmployeeSalaryForm(forms.ModelForm):
     def clean_nssf_number(self):
         value = (self.cleaned_data.get("nssf_number") or "").strip()
         if not value:
-            raise ValidationError("NSSF number is required.")
+            return ""
         if not value.isdigit() or not (7 <= len(value) <= 12):
             raise ValidationError("NSSF numbers are usually 7–12 digits.")
         return value
@@ -555,7 +545,7 @@ class EmployeeSalaryForm(forms.ModelForm):
     def clean_shif_number(self):
         value = (self.cleaned_data.get("shif_number") or "").strip()
         if not value:
-            raise ValidationError("SHIF / SHA number is required.")
+            return ""
         if not value.isdigit() or not (6 <= len(value) <= 12):
             raise ValidationError("SHIF / SHA numbers are usually 6–12 digits.")
         return value
@@ -577,15 +567,6 @@ class EmployeeSalaryForm(forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
-        is_pwd = cleaned.get("is_person_with_disability")
-        cert = (cleaned.get("pwd_exemption_certificate") or "").strip()
-        if is_pwd and not cert:
-            self.add_error(
-                "pwd_exemption_certificate",
-                "Enter the PWD IT exemption certificate number when PWD is selected.",
-            )
-        cleaned["pwd_exemption_certificate"] = cert
-
         method = cleaned.get("payment_method") or EmployeeSalary.PaymentMethod.BANK
         bank_name = (cleaned.get("bank_name") or "").strip()
         bank_branch = (cleaned.get("bank_branch") or "").strip()

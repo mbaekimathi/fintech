@@ -163,9 +163,6 @@ class EmployeeSalaryAdmin(admin.ModelAdmin):
                 "fields": (
                     "employee",
                     "basic_salary",
-                    "house_allowance",
-                    "transport_allowance",
-                    "other_allowances",
                     "amount",
                     "currency",
                 )
@@ -174,16 +171,6 @@ class EmployeeSalaryAdmin(admin.ModelAdmin):
         (
             "Statutory identifiers",
             {"fields": ("national_id", "kra_pin", "nssf_number", "shif_number")},
-        ),
-        (
-            "Tax status",
-            {
-                "fields": (
-                    "is_resident",
-                    "is_person_with_disability",
-                    "pwd_exemption_certificate",
-                )
-            },
         ),
         (
             "Payment",

@@ -40,24 +40,37 @@ def _private_key_for_storage(vapid) -> str:
     return _b64url(der)
 
 
+_vapid_cache: tuple[float | None, str, str] | None = None
+
+
 def _ensure_vapid_keys() -> tuple[str, str]:
+    global _vapid_cache
     public = (getattr(settings, "WEBPUSH_VAPID_PUBLIC_KEY", "") or "").strip()
     private = (getattr(settings, "WEBPUSH_VAPID_PRIVATE_KEY", "") or "").strip()
     if public and private:
         return public, private
 
     path = Path(settings.BASE_DIR) / ".vapid.json"
+    try:
+        mtime = path.stat().st_mtime
+    except OSError:
+        mtime = None
+    if _vapid_cache is not None and _vapid_cache[0] == mtime:
+        return _vapid_cache[1], _vapid_cache[2]
+
     if path.exists():
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             public = (data.get("public_key") or "").strip()
             private = (data.get("private_key") or "").strip()
             if public and private:
+                _vapid_cache = (mtime, public, private)
                 return public, private
         except (OSError, json.JSONDecodeError, TypeError):
             logger.exception("Could not read %s", path)
 
     if not getattr(settings, "DEBUG", False):
+        _vapid_cache = (mtime, "", "")
         return "", ""
 
     from py_vapid import Vapid
@@ -75,8 +88,11 @@ def _ensure_vapid_keys() -> tuple[str, str]:
             json.dumps({"public_key": public, "private_key": private}, indent=2),
             encoding="utf-8",
         )
+        mtime = path.stat().st_mtime
     except OSError:
         logger.exception("Could not write %s", path)
+        mtime = None
+    _vapid_cache = (mtime, public, private)
     return public, private
 
 

@@ -17,6 +17,7 @@ urlpatterns = [
         name="account-configuration",
     ),
     path("transactions/", views.TransactionListView.as_view(), name="transactions"),
+    path("cash-book/", views.CashBookReportView.as_view(), name="cash-book"),
     path(
         "transactions/requests/<int:pk>/",
         views.MoneyRequestReviewView.as_view(),

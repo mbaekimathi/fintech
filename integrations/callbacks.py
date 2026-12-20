@@ -248,9 +248,21 @@ def apply_result_callback(payload: dict) -> DarajaOperation | None:
 
     sync_money_request_from_operation(operation)
     if operation.status == DarajaOperation.Status.SUCCESS:
-        from paybill.auto_payout import continue_auto_payout_chain
+        from paybill.auto_payout import (
+            continue_auto_payout_chain,
+            continue_money_request_float_retry,
+        )
 
         continue_auto_payout_chain(operation)
+        continue_money_request_float_retry(operation)
+    elif operation.status == DarajaOperation.Status.FAILED:
+        from paybill.auto_payout import (
+            schedule_auto_payout_float_retry,
+            schedule_money_request_float_retry,
+        )
+
+        schedule_auto_payout_float_retry(operation)
+        schedule_money_request_float_retry(operation)
     return operation
 
 

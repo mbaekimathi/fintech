@@ -6,15 +6,15 @@
   <section class="page-intro">
     <div class="page-intro-copy">
       <h2>Human resources</h2>
-      <p>Active headcount. Use the sidebar for approvals, management, permissions, and salaries.</p>
+      <p>Employee records. Use the sidebar for approvals, permissions, and salaries.</p>
     </div>
   </section>
 
   <section class="panel">
     <div class="panel-head">
       <div>
-        <h2>Active employees</h2>
-        <p class="muted">Staff currently cleared for workspace access.</p>
+        <h2>Employees</h2>
+        <p class="muted">Open a record to edit profile fields and passwords.</p>
       </div>
     </div>
     <div class="table-wrap">
@@ -27,6 +27,7 @@
             <th>Role</th>
             <th>Phone</th>
             <th>Status</th>
+            <th></th>
           </tr>
         </thead>
         <tbody>
@@ -37,10 +38,21 @@
               <td>{{ person.email }}</td>
               <td>{{ person.get_role_display }}</td>
               <td>{{ person.phone|default:"—" }}</td>
-              <td><span class="badge badge-completed">Active</span></td>
+              <td>
+                {% if person.is_pending %}
+                  <span class="badge badge-pending">Pending</span>
+                {% elif person.is_active %}
+                  <span class="badge badge-completed">Active</span>
+                {% else %}
+                  <span class="badge badge-failed">Inactive</span>
+                {% endif %}
+              </td>
+              <td>
+                <a class="btn btn-ghost" href="{% url 'accounts:hr-employee-edit' person.pk %}">Edit</a>
+              </td>
             </tr>
           {% empty %}
-            <tr><td colspan="6" class="empty">No active employees.</td></tr>
+            <tr><td colspan="7" class="empty">No employees found.</td></tr>
           {% endfor %}
         </tbody>
       </table>

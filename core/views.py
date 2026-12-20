@@ -1,6 +1,6 @@
 from django.contrib import messages
 from django.conf import settings as django_settings
-from django.db.models import Q, Sum
+from django.db.models import Count, Q, Sum
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
@@ -10,6 +10,7 @@ from django.views import View
 from django.views.generic import TemplateView, UpdateView
 
 import json
+from datetime import datetime, time as dt_time, timedelta
 from pathlib import Path
 
 from accounts.mixins import ApprovedRequiredMixin, RoleRequiredMixin
@@ -381,12 +382,17 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
         context["is_employee_dashboard"] = is_employee and not is_account_dashboard
         if not is_employee and not is_account_dashboard:
             today = timezone.localdate()
+            day_start = timezone.make_aware(datetime.combine(today, dt_time.min))
             completed = LedgerEntry.objects.filter(status=LedgerEntry.Status.COMPLETED)
-            today_qs = completed.filter(posted_at__date=today)
+            today_qs = completed.filter(
+                posted_at__gte=day_start,
+                posted_at__lt=day_start + timedelta(days=1),
+            )
+            totals = today_qs.aggregate(total=Sum("amount"), count=Count("pk"))
             context.update(
                 {
-                    "today_volume": today_qs.aggregate(total=Sum("amount"))["total"] or 0,
-                    "today_count": today_qs.count(),
+                    "today_volume": totals["total"] or 0,
+                    "today_count": totals["count"],
                     "system_count": ConnectedSystem.objects.filter(is_active=True).count(),
                     "paybill_count": PaybillAccount.objects.filter(is_active=True).count(),
                     "pending_people": User.objects.filter(is_active=True)
@@ -430,6 +436,16 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
             context["hub_paybill"] = _hub_paybill_account()
             context["hub_balance"] = serialize_hub_balance(config, operation)
             context["utility_transfer_form"] = UtilityTransferForm()
+        if not context["is_employee_dashboard"]:
+            from paybill.views import (
+                transactions_context,
+                transactions_ledger_queryset,
+                transactions_live_on_dashboard,
+            )
+
+            if transactions_live_on_dashboard(user):
+                context["entries"] = list(transactions_ledger_queryset(user)[:30])
+                context.update(transactions_context(self.request, context["entries"]))
         return context
 
     def _post_hub_balance(self, request):
@@ -521,9 +537,12 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
             return self.render_to_response(context)
 
         amount = form.cleaned_data["amount"]
-        utility_amount = snapshot.get("utility_amount")
-        if utility_amount is not None and amount > utility_amount:
-            detail = f"Amount exceeds utility balance of KES {utility_amount}."
+        direction = form.cleaned_data.get("direction") or "to_working"
+        to_utility = direction == "to_utility"
+        source_label = "working" if to_utility else "utility"
+        source_amount = snapshot.get(f"{source_label}_amount")
+        if source_amount is not None and amount > source_amount:
+            detail = f"Amount exceeds {source_label} balance of KES {source_amount}."
             payload = {**snapshot, "ok": False, "detail": detail}
             if wants_json:
                 return JsonResponse(payload, status=400)
@@ -533,8 +552,9 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
 
         urls = callback_urls(request)
         client = DarajaClient(config)
+        move = client.working_to_utility if to_utility else client.utility_to_working
         try:
-            body, payload_req, shortcode = client.utility_to_working(
+            body, payload_req, shortcode = move(
                 amount=amount,
                 result_url=urls.get("result_url") or config.result_url,
                 timeout_url=urls.get("timeout_url") or config.timeout_url,
@@ -550,9 +570,9 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
             kind=DarajaOperation.Kind.B2B,
             destination=shortcode,
             amount=amount,
-            account_ref="UTILITY-WORKING",
+            account_ref="WORKING-UTILITY" if to_utility else "UTILITY-WORKING",
             request_payload=_redact_daraja_payload(payload_req),
-            summary=body.get("ResponseDescription") or "Utility transfer queued.",
+            summary=body.get("ResponseDescription") or "Float transfer queued.",
             created_by=request.user,
             **_daraja_ack_fields(body),
         )
@@ -562,20 +582,25 @@ class DashboardView(ApprovedRequiredMixin, TemplateView):
             "daraja.utility_transfer.sent",
             object_type="daraja_operation",
             object_id=operation.pk,
-            detail={"amount": str(amount), "shortcode": shortcode},
+            detail={
+                "amount": str(amount),
+                "shortcode": shortcode,
+                "direction": direction,
+            },
         )
 
+        dest_label = "utility float" if to_utility else "working capital"
         if operation.status == DarajaOperation.Status.SUCCESS:
-            detail = operation.summary or f"Moved KES {amount} to working capital."
+            detail = operation.summary or f"Moved KES {amount} to {dest_label}."
             messages.success(request, detail)
         elif operation.status == DarajaOperation.Status.FAILED:
-            detail = operation.summary or operation.result_desc or "Utility transfer failed."
+            detail = operation.summary or operation.result_desc or "Float transfer failed."
             messages.error(request, detail)
         elif operation.status == DarajaOperation.Status.TIMEOUT:
             detail = operation.summary or "Safaricom timed out. Check the transfer history below."
             messages.error(request, detail)
         else:
-            detail = operation.summary or "Utility transfer queued with Safaricom."
+            detail = operation.summary or "Float transfer queued with Safaricom."
             messages.success(request, detail)
 
         response_payload = {
@@ -650,7 +675,9 @@ class NotificationReviewView(RoleRequiredMixin, View):
             notifications_for_session_user(request.user).select_related("money_request"),
             pk=pk,
         )
-        transactions_url = reverse("paybill:transactions")
+        from paybill.views import transactions_landing_url
+
+        transactions_url = transactions_landing_url(request)
         money_request = notification.money_request
         if money_request is None:
             messages.error(request, "That notification has no money request.")
@@ -1144,6 +1171,25 @@ class DarajaTestView(RoleRequiredMixin, TemplateView):
     def get_config(self):
         return DarajaConfig.load()
 
+    @staticmethod
+    def _send_detail(caps) -> str:
+        kinds = []
+        if caps["b2c"]["ready"]:
+            kinds.append("phone")
+        if caps["b2b"]["ready"]:
+            kinds.append("paybill/till")
+        if not kinds:
+            return ""
+        return "Ready to send to " + " and ".join(kinds) + "."
+
+    @staticmethod
+    def _send_last_note(caps) -> str:
+        latest = None
+        for cap in (caps["b2c"], caps["b2b"]):
+            if cap["last"] and (latest is None or cap["last"]["when"] > latest["last"]["when"]):
+                latest = cap
+        return latest["last_note"] if latest else "Not tested yet on this page."
+
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         config = self.get_config()
@@ -1159,8 +1205,14 @@ class DarajaTestView(RoleRequiredMixin, TemplateView):
                 "capabilities": caps,
                 "stk_blockers": panel_blockers(integration, "stk"),
                 "balance_blockers": panel_blockers(integration, "balance"),
-                "b2c_blockers": panel_blockers(integration, "b2c"),
-                "b2b_blockers": panel_blockers(integration, "b2b"),
+                "send_ready": caps["b2c"]["ready"] or caps["b2b"]["ready"],
+                "send_detail": self._send_detail(caps),
+                "send_blockers": list(
+                    dict.fromkeys(
+                        panel_blockers(integration, "b2c") + panel_blockers(integration, "b2b")
+                    )
+                ),
+                "send_last_note": self._send_last_note(caps),
                 "runnable_tests": sum(
                     [
                         caps["stk"]["ready"],

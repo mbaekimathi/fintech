@@ -1,0 +1,178 @@
+{% extends "base.html" %}
+{% block title %}Cash book{% endblock %}
+{% block eyebrow %}Paybill{% endblock %}
+{% block heading %}Cash book{% endblock %}
+{% block content %}
+  <div class="transactions-page">
+    <section class="page-intro">
+      <div class="page-intro-copy">
+        <h2>Paybill cash book</h2>
+        <p>
+          Daily cash movement across paybill accounts with running balances.
+          Completed postings only — pending and failed transfers do not move funds.
+        </p>
+      </div>
+      <div class="metric-strip">
+        <p class="stat-value">KES {{ closing_balance|floatformat:2 }}</p>
+        <p class="stat-label">Closing · {{ report_date|date:"d M Y" }}</p>
+      </div>
+    </section>
+
+    <section class="stat-grid">
+      <article class="stat-card">
+        <p class="stat-label">Opening balance</p>
+        <p class="stat-value">KES {{ opening_balance|floatformat:2 }}</p>
+        <p class="stat-hint">Brought forward</p>
+      </article>
+      <article class="stat-card">
+        <p class="stat-label">Money in</p>
+        <p class="stat-value">KES {{ total_in|floatformat:2 }}</p>
+        <p class="stat-hint">Collections</p>
+      </article>
+      <article class="stat-card">
+        <p class="stat-label">Money out</p>
+        <p class="stat-value">KES {{ total_out|floatformat:2 }}</p>
+        <p class="stat-hint">Payouts</p>
+      </article>
+      <article class="stat-card">
+        <p class="stat-label">Closing balance</p>
+        <p class="stat-value">KES {{ closing_balance|floatformat:2 }}</p>
+        <p class="stat-hint">{{ entries|length }} posting{{ entries|length|pluralize }}</p>
+      </article>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>{{ report_date|date:"l, d M Y" }}</h2>
+          <p class="muted">
+            {% if selected_paybill %}
+              {{ selected_paybill.account_name }} · {{ selected_paybill.paybill_number }}
+            {% else %}
+              All paybill accounts
+            {% endif %}
+          </p>
+        </div>
+        <div class="toolbar">
+          <a class="btn btn-ghost btn-small" href="{{ prev_url }}">&larr; Previous day</a>
+          {% if not is_today %}
+            <a class="btn btn-ghost btn-small" href="{{ today_url }}">Today</a>
+          {% endif %}
+          {% if next_url %}
+            <a class="btn btn-ghost btn-small" href="{{ next_url }}">Next day &rarr;</a>
+          {% endif %}
+        </div>
+      </div>
+
+      <form method="get" class="toolbar" style="margin-bottom: 0.9rem;">
+        <label class="label">
+          Day
+          <input
+            type="date"
+            name="date"
+            class="field"
+            value="{{ report_date|date:'Y-m-d' }}"
+            max="{{ today|date:'Y-m-d' }}"
+          >
+        </label>
+        <label class="label">
+          Paybill
+          <select name="paybill" class="select">
+            <option value="">All paybills</option>
+            {% for acc in paybill_accounts %}
+              <option
+                value="{{ acc.pk }}"
+                {% if selected_paybill and selected_paybill.pk == acc.pk %}selected{% endif %}
+              >{{ acc.account_name }} · {{ acc.paybill_number }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" class="btn btn-primary btn-small" style="align-self: end;">Apply</button>
+      </form>
+
+      <div class="table-wrap ledger-table-wrap">
+        <table class="data ledger-table ledger-table--cards">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Reference</th>
+              <th scope="col">Details</th>
+              <th scope="col">Paybill</th>
+              <th scope="col">Money in</th>
+              <th scope="col">Money out</th>
+              <th scope="col">Balance</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td data-label="Time"><span class="muted">&mdash;</span></td>
+              <td data-label="Reference"><span class="muted">&mdash;</span></td>
+              <td data-label="Details">
+                <strong>Opening balance</strong> <span class="muted">brought forward</span>
+              </td>
+              <td data-label="Paybill"><span class="muted">&mdash;</span></td>
+              <td data-label="Money in"><span class="muted">&mdash;</span></td>
+              <td data-label="Money out"><span class="muted">&mdash;</span></td>
+              <td data-label="Balance"><strong>KES {{ opening_balance|floatformat:2 }}</strong></td>
+            </tr>
+            {% for row in entries %}
+              <tr>
+                <td data-label="Time">{{ row.posted_at|date:"H:i" }}</td>
+                <td data-label="Reference">
+                  {{ row.reference }}
+                  {% if row.mpesa_reference %}
+                    <br><span class="mono muted">{{ row.mpesa_reference }}</span>
+                  {% endif %}
+                </td>
+                <td data-label="Details">
+                  {% if row.expense_category %}
+                    {{ row.expense_category }}
+                    {% if row.initiator_name %}<span class="muted">· {{ row.initiator_name }}</span>{% endif %}
+                  {% elif row.initiator_name %}
+                    {{ row.initiator_name }}
+                  {% elif row.narrative %}
+                    {{ row.narrative }}
+                  {% else %}
+                    <span class="muted">&mdash;</span>
+                  {% endif %}
+                  {% if row.expense_reason %}
+                    <br><span class="muted">{{ row.expense_reason }}</span>
+                  {% endif %}
+                </td>
+                <td data-label="Paybill">{{ row.paybill_account.paybill_number }}</td>
+                <td data-label="Money in">
+                  {% if row.direction == "IN" %}
+                    KES {{ row.amount|floatformat:2 }}
+                  {% else %}
+                    <span class="muted">&mdash;</span>
+                  {% endif %}
+                </td>
+                <td data-label="Money out">
+                  {% if row.direction == "OUT" %}
+                    KES {{ row.amount|floatformat:2 }}
+                  {% else %}
+                    <span class="muted">&mdash;</span>
+                  {% endif %}
+                </td>
+                <td data-label="Balance">KES {{ row.running_balance|floatformat:2 }}</td>
+              </tr>
+            {% empty %}
+              <tr><td colspan="7" class="empty ledger-table-empty">No postings on this day.</td></tr>
+            {% endfor %}
+            <tr>
+              <td data-label="Time"><span class="muted">&mdash;</span></td>
+              <td data-label="Reference"><span class="muted">&mdash;</span></td>
+              <td data-label="Details">
+                <strong>Closing balance</strong> <span class="muted">carried forward</span>
+              </td>
+              <td data-label="Paybill"><span class="muted">&mdash;</span></td>
+              <td data-label="Money in"><strong>KES {{ total_in|floatformat:2 }}</strong></td>
+              <td data-label="Money out"><strong>KES {{ total_out|floatformat:2 }}</strong></td>
+              <td data-label="Balance"><strong>KES {{ closing_balance|floatformat:2 }}</strong></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+{% endblock %}

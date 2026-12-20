@@ -1,88 +1,3 @@
-function kenyaSalaryForm(config) {
-  const num = (value) => {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : 0;
-  };
-  const money = (value) => Math.round((num(value) + Number.EPSILON) * 100) / 100;
-  const NSSF_LEL = 9000;
-  const NSSF_UEL = 108000;
-  const NSSF_RATE = 0.06;
-  const SHIF_RATE = 0.0275;
-  const SHIF_MIN = 300;
-  const AHL_RATE = 0.015;
-  const PERSONAL_RELIEF = 2400;
-  const PAYE_BANDS = [
-    [24000, 0.1],
-    [32333, 0.25],
-    [500000, 0.3],
-    [800000, 0.325],
-    [null, 0.35],
-  ];
-
-  const nssfEmployee = (pensionable) => {
-    const pay = Math.min(Math.max(money(pensionable), 0), NSSF_UEL);
-    const tierI = money(Math.min(pay, NSSF_LEL) * NSSF_RATE);
-    const tierII = money(Math.max(pay - NSSF_LEL, 0) * NSSF_RATE);
-    return money(tierI + tierII);
-  };
-
-  const payeBeforeRelief = (taxable) => {
-    let remaining = Math.max(money(taxable), 0);
-    let tax = 0;
-    let lower = 0;
-    for (const [upper, rate] of PAYE_BANDS) {
-      if (remaining <= 0) break;
-      const width = upper == null ? remaining : Math.max(Math.min(remaining, upper - lower), 0);
-      tax += width * rate;
-      remaining -= width;
-      if (upper != null) lower = upper;
-    }
-    return money(tax);
-  };
-
-  return {
-    basic: num(config.basic),
-    house: num(config.house),
-    transport: num(config.transport),
-    other: num(config.other),
-    isResident: Boolean(config.isResident),
-    isPwd: Boolean(config.isPwd),
-    paymentMethod: config.paymentMethod || "BANK",
-    get gross() {
-      return money(this.basic + this.house + this.transport + this.other);
-    },
-    get estimate() {
-      const gross = this.gross;
-      const nssf = nssfEmployee(gross);
-      const shif = gross > 0 ? money(Math.max(gross * SHIF_RATE, SHIF_MIN)) : 0;
-      const ahl = money(gross * AHL_RATE);
-      let paye = 0;
-      if (!this.isPwd) {
-        const taxable = money(Math.max(gross - nssf - shif - ahl, 0));
-        paye = payeBeforeRelief(taxable);
-        if (this.isResident) paye = money(Math.max(paye - PERSONAL_RELIEF, 0));
-      }
-      const employeeDeductions = money(nssf + shif + ahl + paye);
-      return {
-        nssfEmployee: nssf,
-        nssfEmployer: nssf,
-        shif,
-        ahlEmployee: ahl,
-        ahlEmployer: ahl,
-        paye,
-        employeeDeductions,
-        netPay: money(gross - employeeDeductions),
-      };
-    },
-    formatMoney(value) {
-      return `KES ${money(value).toLocaleString("en-KE", {
-        minimumFractionDigits: 2,
-        maximumFractionDigits: 2,
-      })}`;
-    },
-  };
-}
-
 function sendMoneyPanel(config) {
   const digits = (value) => String(value || "").replace(/\D/g, "");
   return {
@@ -585,18 +500,22 @@ function initHubBalance() {
   const syncTransferPanel = (data) => {
     if (!transferPanel) return;
     const utilityAmount = data.utility_amount;
+    const workingAmount = data.working_amount;
     transferPanel.dataset.maxUtility = utilityAmount != null ? String(utilityAmount) : "";
+    transferPanel.dataset.maxWorking = workingAmount != null ? String(workingAmount) : "";
     transferPanel.dataset.transferReady = data.transfer_ready ? "1" : "0";
     const amountField = transferPanel.querySelector("[data-utility-amount]");
     const submitBtn = transferPanel.querySelector("[data-utility-submit]");
     const maxBtn = transferPanel.querySelector("[data-utility-max]");
-    const hasUtility = utilityAmount != null && Number(utilityAmount) > 0;
+    const direction = transferPanel.querySelector("[data-transfer-direction]:checked");
+    const sourceAmount = direction?.value === "to_utility" ? workingAmount : utilityAmount;
+    const hasSource = sourceAmount != null && Number(sourceAmount) > 0;
     if (amountField) {
-      if (utilityAmount != null) amountField.max = String(utilityAmount);
+      if (sourceAmount != null) amountField.max = String(sourceAmount);
       else amountField.removeAttribute("max");
     }
-    if (submitBtn) submitBtn.disabled = !hasUtility || !data.transfer_ready;
-    if (maxBtn) maxBtn.disabled = !hasUtility || !data.transfer_ready;
+    if (submitBtn) submitBtn.disabled = !hasSource || !data.transfer_ready;
+    if (maxBtn) maxBtn.disabled = !hasSource || !data.transfer_ready;
     const blockers = Array.isArray(data.transfer_blockers) ? data.transfer_blockers : [];
     if (blockers.length && !data.transfer_ready) {
       setHint(blockers[0]);
@@ -700,20 +619,48 @@ function initUtilityTransfer() {
   const amountField = form.querySelector("[data-utility-amount]");
   const maxBtn = form.querySelector("[data-utility-max]");
   const submitBtn = form.querySelector("[data-utility-submit]");
+  const directionInputs = Array.from(form.querySelectorAll("[data-transfer-direction]"));
   const csrf =
     document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") ||
     form.querySelector('input[name="csrfmiddlewaretoken"]')?.value ||
     "";
 
-  const maxUtility = () => {
-    const raw = panel.dataset.maxUtility;
+  const DIRECTIONS = {
+    to_working: { maxAttr: "maxUtility", source: "utility", submitLabel: "Move to working" },
+    to_utility: { maxAttr: "maxWorking", source: "working", submitLabel: "Move to utility" },
+  };
+
+  const currentDirection = () => {
+    const checked = directionInputs.find((input) => input.checked);
+    return DIRECTIONS[checked?.value] ? checked.value : "to_working";
+  };
+
+  const maxFor = (direction) => {
+    const raw = panel.dataset[DIRECTIONS[direction].maxAttr];
     const value = Number(raw);
     return Number.isFinite(value) && value > 0 ? value : null;
   };
 
+  const syncDirection = () => {
+    const direction = currentDirection();
+    const max = maxFor(direction);
+    const ready = panel.dataset.transferReady === "1";
+    if (amountField) {
+      if (max != null) amountField.max = String(max);
+      else amountField.removeAttribute("max");
+    }
+    if (submitBtn) {
+      submitBtn.disabled = max == null || !ready;
+      submitBtn.textContent = DIRECTIONS[direction].submitLabel;
+    }
+    if (maxBtn) maxBtn.disabled = max == null || !ready;
+  };
+
+  directionInputs.forEach((input) => input.addEventListener("change", syncDirection));
+
   if (maxBtn && amountField) {
     maxBtn.addEventListener("click", () => {
-      const max = maxUtility();
+      const max = maxFor(currentDirection());
       if (max == null) return;
       amountField.value = String(Math.floor(max));
       amountField.focus();
@@ -723,11 +670,13 @@ function initUtilityTransfer() {
   form.addEventListener("submit", async (event) => {
     if (!window.fetch || panel.dataset.transferReady !== "1") return;
     event.preventDefault();
-    const max = maxUtility();
+    const direction = currentDirection();
+    const config = DIRECTIONS[direction];
+    const max = maxFor(direction);
     const amount = Number(amountField?.value || 0);
     if (!amount || amount < 1) return;
     if (max != null && amount > max) {
-      window.alert(`Amount exceeds utility balance of KES ${max.toLocaleString("en-KE")}.`);
+      window.alert(`Amount exceeds ${config.source} balance of KES ${max.toLocaleString("en-KE")}.`);
       return;
     }
     if (submitBtn) {
@@ -783,6 +732,8 @@ function initUtilityTransfer() {
             if (workingCurrency) workingCurrency.textContent = balanceData.working_currency || "KES";
             panel.dataset.maxUtility =
               balanceData.utility_amount != null ? String(balanceData.utility_amount) : "";
+            panel.dataset.maxWorking =
+              balanceData.working_amount != null ? String(balanceData.working_amount) : "";
           }
         }
         const refreshBtn = hubPanel.querySelector("[data-balance-refresh]");
@@ -797,13 +748,11 @@ function initUtilityTransfer() {
     } catch (_err) {
       window.alert("Could not reach the server.");
     } finally {
-      if (submitBtn) {
-        submitBtn.disabled = maxUtility() == null;
-        submitBtn.textContent = "Move to working";
-      }
-      if (maxBtn) maxBtn.disabled = maxUtility() == null;
+      syncDirection();
     }
   });
+
+  syncDirection();
 }
 
 function initAppSettings() {

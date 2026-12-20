@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Payslip · {{ payslip_employee.get_full_name|default:payslip_employee.email }} · {{ payment.created_at|date:"d M Y" }}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Manrope", "Segoe UI", -apple-system, Roboto, Helvetica, Arial, sans-serif;
+      color: #0c1624;
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(40rem 24rem at 85% -5%, rgba(99, 102, 241, 0.14), transparent 60%),
+        radial-gradient(36rem 22rem at -10% 110%, rgba(13, 115, 119, 0.14), transparent 60%),
+        #eef2f7;
+    }
+    .slip-doc {
+      max-width: 34rem;
+      margin: 2rem auto 1rem;
+      background: #fff;
+      border: 1px solid #dfe6ef;
+      border-radius: 16px;
+      padding: 1.6rem 1.6rem 1.4rem;
+      box-shadow: 0 18px 50px rgba(12, 22, 36, 0.1);
+    }
+    .slip-brand {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+      border-bottom: 2px solid #eef2f7;
+      padding-bottom: 0.85rem;
+      margin-bottom: 1.1rem;
+    }
+    .slip-brand strong {
+      font-size: 1.35rem;
+      letter-spacing: 0.14em;
+      background: linear-gradient(120deg, #0a5c5f 20%, #4338ca 80%);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .slip-brand .muted { margin: 0; }
+    .muted { color: #64748b; font-size: 0.85rem; }
+
+    /* payment-slip receipt */
+    .payment-slip { display: grid; gap: 0.9rem; }
+    .payment-slip__hero {
+      position: relative;
+      overflow: hidden;
+      padding: 1.1rem 1.15rem 1.25rem;
+      border-radius: 12px;
+      color: #fff;
+      background: linear-gradient(135deg, #0d7377 0%, #0891b2 48%, #6366f1 100%);
+      box-shadow: 0 14px 34px rgba(13, 115, 119, 0.28), 0 4px 14px rgba(99, 102, 241, 0.2);
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+    .payment-slip__hero::before,
+    .payment-slip__hero::after {
+      content: "";
+      position: absolute;
+      border-radius: 50%;
+      filter: blur(32px);
+      pointer-events: none;
+    }
+    .payment-slip__hero::before { width: 11rem; height: 11rem; top: -5rem; right: -3rem; background: rgba(255, 255, 255, 0.22); }
+    .payment-slip__hero::after { width: 8rem; height: 8rem; bottom: -4.5rem; left: -2.5rem; background: rgba(46, 171, 46, 0.35); }
+    .payment-slip__hero-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; }
+    .payment-slip__who { display: grid; gap: 0.1rem; min-width: 0; }
+    .payment-slip__who strong { font-size: 1.08rem; letter-spacing: -0.015em; line-height: 1.25; }
+    .payment-slip__who span { font-size: 0.78rem; color: rgba(255, 255, 255, 0.78); }
+    .payment-slip__pill {
+      flex-shrink: 0;
+      padding: 0.28rem 0.7rem;
+      border-radius: 999px;
+      font-size: 0.68rem;
+      font-weight: 800;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #fff;
+      background: rgba(255, 255, 255, 0.2);
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+    .payment-slip__pill--partial { color: #7c2d12; background: rgba(254, 243, 199, 0.95); border-color: transparent; }
+    .payment-slip__amount { margin-top: 0.95rem; display: grid; gap: 0.15rem; }
+    .payment-slip__amount-label { font-size: 0.7rem; font-weight: 800; letter-spacing: 0.09em; text-transform: uppercase; color: rgba(255, 255, 255, 0.75); }
+    .payment-slip__amount-value { font-size: 1.95rem; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; font-variant-numeric: tabular-nums; word-break: break-word; }
+    .payment-slip__amount-note { font-size: 0.76rem; color: rgba(255, 255, 255, 0.78); }
+    .payment-slip__rows { margin: 0; display: grid; }
+    .payment-slip__row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 0.4rem 1rem;
+      flex-wrap: wrap;
+      padding: 0.5rem 0.15rem;
+      border-bottom: 1px dashed rgba(15, 23, 42, 0.16);
+    }
+    .payment-slip__row:last-child { border-bottom: 0; }
+    .payment-slip__row dt { font-size: 0.72rem; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #64748b; }
+    .payment-slip__row dd { margin: 0; min-width: 0; font-size: 0.88rem; font-weight: 600; color: #0c1624; text-align: right; font-variant-numeric: tabular-nums; word-break: break-word; }
+    .payment-slip__row--total { padding: 0.55rem 0.6rem; border-bottom: 0; border-radius: 8px; background: linear-gradient(135deg, rgba(13, 115, 119, 0.12), rgba(14, 165, 233, 0.1)); print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+    .payment-slip__row--total dt, .payment-slip__row--total dd { color: #0a5c5f; }
+    .payment-slip__row--total dd { font-size: 0.95rem; }
+    .payment-slip__group {
+      padding: 0.7rem 0.85rem 0.35rem;
+      border: 1px solid rgba(15, 23, 42, 0.1);
+      border-radius: 12px;
+      background: linear-gradient(135deg, #f7f9fc, rgba(99, 102, 241, 0.05));
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+    .payment-slip__group-title { display: block; margin-bottom: 0.2rem; font-size: 0.68rem; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; color: #4338ca; }
+    .mono { font-variant-numeric: tabular-nums; font-family: "IBM Plex Mono", ui-monospace, Consolas, monospace; }
+
+    .slip-foot { color: #94a3b8; font-size: 0.75rem; text-align: center; margin: 1.1rem 0 0; }
+    .slip-actions { display: flex; gap: 0.5rem; justify-content: flex-end; flex-wrap: wrap; max-width: 34rem; margin: 0 auto 1.5rem; padding: 0 0.25rem; }
+    .btn {
+      display: inline-block;
+      padding: 0.55rem 1.1rem;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      background: #fff;
+      color: #152238;
+      font-size: 0.85rem;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      font-family: inherit;
+    }
+    .btn-primary {
+      border: none;
+      color: #fff;
+      background: linear-gradient(135deg, #0d7377 0%, #0891b2 40%, #6366f1 100%);
+      box-shadow: 0 8px 22px rgba(13, 115, 119, 0.3);
+      print-color-adjust: exact;
+      -webkit-print-color-adjust: exact;
+    }
+    @media (max-width: 480px) {
+      .slip-doc { margin: 1rem auto 0.75rem; padding: 1.15rem; }
+      .payment-slip__amount-value { font-size: 1.55rem; }
+      .slip-actions { padding: 0 0.5rem; }
+    }
+    @media print {
+      body { background: #fff; }
+      .slip-actions { display: none; }
+      .slip-doc { border: 0; box-shadow: none; margin: 0 auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="slip-doc">
+    <div class="slip-brand">
+      <strong>PAYSLIP</strong>
+      <span class="muted">NEXUS Ledger</span>
+    </div>
+    {% include "partials/payment_slip.html" %}
+    <p class="slip-foot">Generated by NEXUS Ledger · registered salary package</p>
+  </div>
+  <div class="slip-actions">
+    <a class="btn" href="{% url 'accounts:hr-payment-slip-pdf' payslip_employee.pk payment.pk %}">Download PDF</a>
+    <button class="btn btn-primary" type="button" onclick="window.print()">Print / Save as PDF</button>
+  </div>
+</body>
+</html>

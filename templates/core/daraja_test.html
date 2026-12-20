@@ -39,6 +39,46 @@
     </section>
   {% endif %}
 
+  <section class="panel connectivity-panel">
+    <div class="panel-head">
+      <div>
+        <h2>Connection check</h2>
+        <p class="muted">What is correct and connected, and what still needs setup.</p>
+      </div>
+    </div>
+    <ul class="connectivity-list">
+      {% for cap in integration.capabilities %}
+        <li class="conn-row {% if cap.ready %}is-ok{% else %}is-bad{% endif %}">
+          <span class="conn-icon" aria-hidden="true">{% if cap.ready %}&#10003;{% else %}&#10007;{% endif %}</span>
+          <span class="conn-name">{{ cap.name }}</span>
+          <span class="conn-state">{% if cap.ready %}Connected{% else %}Not connected{% endif %}</span>
+          {% if not cap.ready and cap.blockers %}
+            <span class="conn-hint muted">{{ cap.blockers.0 }}</span>
+          {% endif %}
+        </li>
+      {% endfor %}
+    </ul>
+    {% if integration.checks %}
+      <details class="form-advanced">
+        <summary>Sandbox field check — every expected value, line by line</summary>
+        <ul class="connectivity-list">
+          {% for check in integration.checks %}
+            <li class="conn-row {% if check.ok %}is-ok{% else %}is-bad{% endif %}">
+              <span class="conn-icon" aria-hidden="true">{% if check.ok %}&#10003;{% else %}&#10007;{% endif %}</span>
+              <span class="conn-name">{{ check.label }}</span>
+              {% if check.ok %}
+                <span class="conn-state">Correct</span>
+              {% else %}
+                <span class="conn-state">Wrong</span>
+                <span class="conn-hint muted">Expected: {{ check.expected }}</span>
+              {% endif %}
+            </li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+  </section>
+
   <div class="stack-panels daraja-test-panels">
     <form method="post" class="panel daraja-test-panel {% if capabilities.stk.ready %}is-ready{% else %}is-blocked{% endif %}" novalidate>
       {% csrf_token %}
@@ -106,10 +146,7 @@
           <p class="muted">Pay out from {{ config.payout_shortcode|default:"—" }} to a phone, paybill, or till.</p>
         </div>
       </div>
-      <div class="daraja-test-send-status">
-        {% include "partials/daraja_test_status.html" with ready=capabilities.b2c.ready blockers=b2c_blockers detail="Phone payout (B2C)" last_note=capabilities.b2c.last_note setup_anchor="payouts" %}
-        {% include "partials/daraja_test_status.html" with ready=capabilities.b2b.ready blockers=b2b_blockers detail="Paybill / till (B2B)" last_note=capabilities.b2b.last_note setup_anchor="payouts" %}
-      </div>
+      {% include "partials/daraja_test_status.html" with ready=send_ready blockers=send_blockers detail=send_detail last_note=send_last_note setup_anchor="payouts" %}
       {% if send_form.non_field_errors %}
         <p class="field-error">{{ send_form.non_field_errors|join:" " }}</p>
       {% endif %}

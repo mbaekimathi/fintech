@@ -9,7 +9,7 @@
       Approvers need <strong>Review</strong> plus <strong>App approve</strong> / <strong>PIN approve</strong> when hub toggles are on in App settings.
     </p>
     <div class="toolbar">
-      <a class="btn btn-ghost btn-small" href="{% url 'accounts:hr-employees' %}">Edit employee details</a>
+      <a class="btn btn-ghost btn-small" href="{% url 'accounts:hr' %}">Edit employee details</a>
       {% if can_manage_app_settings %}
         <a class="btn btn-ghost btn-small" href="{% url 'core:app-settings' %}">App settings</a>
       {% endif %}

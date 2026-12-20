@@ -1,0 +1,381 @@
+{% extends "base.html" %}
+{% block title %}Payslip · {{ payslip_employee.get_full_name|default:payslip_employee.email }}{% endblock %}
+{% block eyebrow %}Payroll{% endblock %}
+{% block heading %}Payslip{% endblock %}
+{% block content %}
+  <div x-data="{ payOpen: false, advanceOpen: false, slipPk: null }" @keydown.escape.window="payOpen = false; advanceOpen = false; slipPk = null">
+  {% if salary %}
+    <details class="panel daraja-section daraja-section-collapsible">
+      <summary class="daraja-section-summary">
+        <span>
+          <strong>{{ payslip_employee.get_full_name|default:payslip_employee.email }}</strong>
+          <span class="muted">{{ payslip_employee.get_role_display }}{% if payslip_employee.department %} · {{ payslip_employee.department }}{% endif %} · Registered salary package details</span>
+          {% if advance %}
+            <span class="muted">Advance: {{ advance.currency }} {{ advance.remaining_balance|floatformat:2 }} remaining · {{ advance.currency }} {{ advance.monthly_deduction|floatformat:2 }}/month</span>
+          {% endif %}
+        </span>
+        {% if back_to_list %}
+          <span style="display:flex; gap:.5rem;">
+            <button type="button" class="btn btn-ghost btn-small" @click="advanceOpen = true">Advance</button>
+            <button type="button" class="btn btn-primary btn-small" @click="payOpen = true">Pay</button>
+          </span>
+        {% endif %}
+      </summary>
+      <div class="daraja-section-body">
+        {% include "partials/salary_details.html" %}
+      </div>
+    </details>
+
+    {% if back_to_list %}
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Transactions</h2>
+            <p class="muted">Recorded salary payments for this employee.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>Paid on</th>
+                <th>Amount</th>
+                <th>Type</th>
+                <th>Reference</th>
+                <th>Note</th>
+                <th>Recorded by</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for payment in payments %}
+                <tr>
+                  <td>{{ payment.created_at|date:"d M Y H:i" }}</td>
+                  <td class="mono">
+                    {{ payment.currency }} {{ payment.amount|floatformat:2 }}
+                    {% if payment.advance_deduction %}
+                      <br><small class="muted">-{{ payment.currency }} {{ payment.advance_deduction|floatformat:2 }} advance</small>
+                    {% endif %}
+                  </td>
+                  <td>
+                    <span class="badge {% if payment.is_full_payment %}badge-completed{% else %}badge-pending{% endif %}">{{ payment.payment_label }}</span>
+                  </td>
+                  <td class="mono">{{ payment.reference|default:"—" }}</td>
+                  <td>{{ payment.note|default:"—" }}</td>
+                  <td>{{ payment.paid_by.get_full_name|default:"—" }}</td>
+                  <td>
+                    <button
+                      type="button"
+                      class="btn btn-ghost"
+                      @click="slipPk = (slipPk === {{ payment.pk }} ? null : {{ payment.pk }})"
+                    >Payslip</button>
+                  </td>
+                </tr>
+              {% empty %}
+                <tr><td colspan="7" class="empty">No payments recorded yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% endif %}
+
+    {% if back_to_list or advance_ledger %}
+      <section class="panel">
+        <div class="panel-head">
+          <div>
+            <h2>Advance transactions</h2>
+            <p class="muted">Salary advances and the monthly deductions applied against them.</p>
+          </div>
+          {% if advance %}
+            <span class="badge badge-pending">Active · {{ advance.currency }} {{ advance.remaining_balance|floatformat:2 }} left</span>
+          {% endif %}
+        </div>
+        {% if advance_totals %}
+          <div class="advance-summary">
+            <div class="advance-summary__item">
+              <span class="advance-summary__label">Total advanced</span>
+              <strong class="advance-summary__value mono">{{ advance_totals.currency }} {{ advance_totals.advanced|floatformat:2 }}</strong>
+            </div>
+            <div class="advance-summary__item">
+              <span class="advance-summary__label">Repaid</span>
+              <strong class="advance-summary__value mono amount-out">{{ advance_totals.currency }} {{ advance_totals.repaid|floatformat:2 }}</strong>
+            </div>
+            <div class="advance-summary__item">
+              <span class="advance-summary__label">Outstanding</span>
+              <strong class="advance-summary__value mono amount-in">{{ advance_totals.currency }} {{ advance_totals.outstanding|floatformat:2 }}</strong>
+            </div>
+            <div class="advance-summary__bar" aria-hidden="true">
+              <span style="width: {{ advance_totals.repaid_pct }}%"></span>
+            </div>
+          </div>
+        {% endif %}
+        <div class="table-wrap">
+          <table class="data">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Type</th>
+                <th>Detail</th>
+                <th>Amount</th>
+                <th>Balance</th>
+                <th>By</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for entry in advance_ledger %}
+                <tr>
+                  <td>{{ entry.date|date:"d M Y H:i" }}</td>
+                  <td>
+                    <span class="badge {% if entry.credit %}advance-badge--in{% else %}advance-badge--out{% endif %}">{{ entry.kind }}</span>
+                  </td>
+                  <td class="advance-detail">{{ entry.detail }}</td>
+                  <td class="mono {% if entry.credit %}amount-in{% else %}amount-out{% endif %}">
+                    {% if entry.credit %}+{% else %}-{% endif %}{{ entry.currency }} {{ entry.amount|floatformat:2 }}
+                  </td>
+                  <td class="mono">{{ entry.currency }} {{ entry.balance|floatformat:2 }}</td>
+                  <td>{{ entry.by.get_full_name|default:"—" }}</td>
+                </tr>
+              {% empty %}
+                <tr><td colspan="6" class="empty">No advances recorded yet.</td></tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% endif %}
+
+    <div
+      class="detail-backdrop"
+      x-show="payOpen"
+      x-cloak
+      x-transition.opacity
+      @click.self="payOpen = false"
+      role="presentation"
+    >
+      <div class="detail-dialog modal-simple" role="dialog" aria-modal="true" @click.stop>
+        <header class="transfer-detail__head approval-dialog__head--compact">
+          <div class="approval-dialog__headline-row">
+            <h2 class="transfer-detail__title">Pay {{ payslip_employee.get_full_name|default:payslip_employee.email }}</h2>
+            <button type="button" class="approval-dialog__close btn btn-ghost btn-small" @click="payOpen = false" aria-label="Close">
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M6 6l12 12M18 6L6 18"/>
+              </svg>
+            </button>
+          </div>
+          <p class="transfer-detail__lead muted">
+            Gross pay {{ salary.currency }} {{ salary.amount|floatformat:2 }}
+            {% if advance %}
+              — advance deducts {{ salary.currency }} {{ advance.next_deduction|floatformat:2 }}
+            {% else %}
+              — a lower amount records a partial payment
+            {% endif %}
+          </p>
+        </header>
+        <form method="post" action="{% url 'accounts:hr-payslip-pay' payslip_employee.pk %}">
+          {% csrf_token %}
+          <div class="approval-request-detail transfer-detail-panel">
+            <div class="form-grid">
+              <label class="label span-2">
+                Amount ({{ salary.currency }})
+                <input
+                  class="field"
+                  type="number"
+                  name="amount"
+                  step="0.01"
+                  min="0.01"
+                  value="{% if advance %}{{ suggested_net|floatformat:2 }}{% else %}{{ salary.amount|floatformat:2 }}{% endif %}"
+                  x-ref="payAmount"
+                  required
+                >
+              </label>
+              {% if advance %}
+                <label class="label check-label span-2">
+                  <input
+                    type="checkbox"
+                    name="deduct_advance"
+                    value="1"
+                    checked
+                    @change="$refs.payAmount.value = $event.target.checked ? '{{ suggested_net|floatformat:2 }}' : '{{ salary.amount|floatformat:2 }}'"
+                  >
+                  <span class="check-copy">
+                    <span>Deduct advance — {{ salary.currency }} {{ advance.next_deduction|floatformat:2 }} this month</span>
+                    <span class="field-hint">Switch off to pay the full {{ salary.currency }} {{ salary.amount|floatformat:2 }}. Balance {{ advance.currency }} {{ advance.remaining_balance|floatformat:2 }}.</span>
+                  </span>
+                </label>
+              {% endif %}
+              <label class="label span-2">
+                Reference number (optional)
+                <input class="field" type="text" name="reference" maxlength="64" placeholder="e.g. M-Pesa / bank transaction code">
+              </label>
+              <label class="label span-2">
+                Note (optional)
+                <input class="field" type="text" name="note" maxlength="255" placeholder="e.g. December salary">
+              </label>
+            </div>
+          </div>
+          <footer class="transfer-detail__foot">
+            <button type="submit" class="btn btn-primary transfer-detail-done">Record payment</button>
+          </footer>
+        </form>
+      </div>
+    </div>
+
+    {% if back_to_list %}
+      <div
+        class="detail-backdrop"
+        x-show="advanceOpen"
+        x-cloak
+        x-transition.opacity
+        @click.self="advanceOpen = false"
+        role="presentation"
+      >
+        <div class="detail-dialog modal-simple" role="dialog" aria-modal="true" @click.stop>
+          <header class="transfer-detail__head approval-dialog__head--compact">
+            <div class="approval-dialog__headline-row">
+              <h2 class="transfer-detail__title">Advance · {{ payslip_employee.get_full_name|default:payslip_employee.email }}</h2>
+              <button type="button" class="approval-dialog__close btn btn-ghost btn-small" @click="advanceOpen = false" aria-label="Close">
+                <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M6 6l12 12M18 6L6 18"/>
+                </svg>
+              </button>
+            </div>
+          </header>
+          {% if advance %}
+            <div class="approval-request-detail transfer-detail-panel">
+              <div class="table-wrap">
+                <table class="data">
+                  <tbody>
+                    <tr>
+                      <td>Advance amount</td>
+                      <td class="mono">{{ advance.currency }} {{ advance.amount|floatformat:2 }}</td>
+                    </tr>
+                    <tr>
+                      <td>Monthly deduction</td>
+                      <td class="mono">{{ advance.currency }} {{ advance.monthly_deduction|floatformat:2 }}</td>
+                    </tr>
+                    <tr>
+                      <th>Remaining balance</th>
+                      <th class="mono">{{ advance.currency }} {{ advance.remaining_balance|floatformat:2 }}</th>
+                    </tr>
+                    {% if advance.note %}
+                      <tr>
+                        <td>Note</td>
+                        <td>{{ advance.note }}</td>
+                      </tr>
+                    {% endif %}
+                    <tr>
+                      <td>Registered</td>
+                      <td>{{ advance.created_at|date:"d M Y" }}{% if advance.registered_by %} by {{ advance.registered_by.get_full_name|default:advance.registered_by.email }}{% endif %}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <footer class="transfer-detail__foot">
+              <button type="button" class="btn btn-primary transfer-detail-done" @click="advanceOpen = false">Done</button>
+            </footer>
+          {% else %}
+            <form method="post" action="{% url 'accounts:hr-salary-advance' payslip_employee.pk %}">
+              {% csrf_token %}
+              <div class="approval-request-detail transfer-detail-panel">
+                <p class="muted">Register an advance — the monthly deduction is applied automatically when paying.</p>
+                <div class="form-grid">
+                  <label class="label span-2">
+                    Advance amount ({{ salary.currency }})
+                    <input class="field" type="number" name="advance_amount" step="0.01" min="0.01" required>
+                  </label>
+                  <label class="label span-2">
+                    Monthly deduction ({{ salary.currency }})
+                    <input class="field" type="number" name="monthly_deduction" step="0.01" min="0.01" required>
+                  </label>
+                  <label class="label span-2">
+                    Note (optional)
+                    <input class="field" type="text" name="note" maxlength="255" placeholder="e.g. Emergency advance">
+                  </label>
+                </div>
+              </div>
+              <footer class="transfer-detail__foot">
+                <button type="submit" class="btn btn-primary transfer-detail-done">Register advance</button>
+              </footer>
+            </form>
+          {% endif %}
+        </div>
+      </div>
+    {% endif %}
+
+    <div
+      class="detail-backdrop modal-vivid-parent"
+      x-show="slipPk !== null"
+      x-cloak
+      x-transition.opacity
+      @click.self="slipPk = null"
+      role="presentation"
+    >
+      <div class="detail-dialog modal-vivid payslip-dialog" role="dialog" aria-modal="true" @click.stop>
+        <div class="modal-chrome" aria-hidden="true">
+          <span class="modal-chrome__orb modal-chrome__orb--a"></span>
+          <span class="modal-chrome__orb modal-chrome__orb--b"></span>
+          <span class="modal-chrome__orb modal-chrome__orb--c"></span>
+          <span class="modal-chrome__stripe"></span>
+        </div>
+        <div class="modal-chrome-content">
+        {% for payment in payments %}
+          <div x-show="slipPk === {{ payment.pk }}">
+            <header class="transfer-detail__head approval-dialog__head--compact">
+              <div class="approval-dialog__headline-row">
+                <h2 class="transfer-detail__title">Payslip · {{ payment.created_at|date:"d M Y" }}</h2>
+                <button type="button" class="approval-dialog__close btn btn-ghost btn-small" @click="slipPk = null" aria-label="Close">
+                  <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M6 6l12 12M18 6L6 18"/>
+                  </svg>
+                </button>
+              </div>
+            </header>
+            <div class="approval-request-detail transfer-detail-panel">
+              {% include "partials/payment_slip.html" %}
+            </div>
+            <footer class="transfer-detail__foot">
+              <a class="btn btn-ghost" href="{% url 'accounts:hr-payment-slip' payslip_employee.pk payment.pk %}" target="_blank" rel="noopener">Open slip</a>
+              <a class="btn btn-ghost" href="{% url 'accounts:hr-payment-slip-pdf' payslip_employee.pk payment.pk %}">Download PDF</a>
+              <button
+                type="button"
+                class="btn btn-ghost"
+                @click="navigator.share ? navigator.share({ title: 'Payslip — {{ payslip_employee.get_full_name|default:payslip_employee.email }}', url: location.origin + '{% url 'accounts:hr-payment-slip' payslip_employee.pk payment.pk %}' }) : navigator.clipboard.writeText(location.origin + '{% url 'accounts:hr-payment-slip' payslip_employee.pk payment.pk %}')"
+              >Share</button>
+              <button type="button" class="btn btn-primary transfer-detail-done" @click="slipPk = null">Done</button>
+            </footer>
+          </div>
+        {% endfor %}
+        </div>
+      </div>
+    </div>
+  {% else %}
+    <section class="page-intro">
+      <div class="page-intro-copy">
+        <h2>{{ payslip_employee.get_full_name|default:payslip_employee.email }}</h2>
+        <p>Registered salary package details.</p>
+      </div>
+      {% if back_to_list %}
+        <a class="btn btn-ghost" href="{% url 'accounts:payslip' %}">All payslips</a>
+      {% endif %}
+    </section>
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>No salary registered</h2>
+          <p class="muted">A payslip appears once a salary package is registered.</p>
+        </div>
+      </div>
+      <div class="toolbar">
+        {% if own_payslip %}
+          <p class="muted">Ask HR to register your salary package.</p>
+        {% else %}
+          <a class="btn btn-primary" href="{% url 'accounts:hr-salary-register' payslip_employee.pk %}">Register salary</a>
+          <a class="btn btn-ghost" href="{% url 'accounts:hr-salaries' %}">Employee salaries</a>
+        {% endif %}
+      </div>
+    </section>
+  {% endif %}
+  </div>
+{% endblock %}

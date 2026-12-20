@@ -19,6 +19,13 @@ ACTIVITIES: tuple[dict[str, str], ...] = (
         "hint": "Automations hub, per-account client payout, STK/C2B, partner API, transactions, and ledger.",
     },
     {
+        "code": "manage_suppliers",
+        "group": "paybill",
+        "label": "Supplier accounts",
+        "short_label": "Suppliers",
+        "hint": "Register supplier payout accounts and send supplier payments.",
+    },
+    {
         "code": "manage_daraja",
         "group": "paybill",
         "label": "Daraja setup",
@@ -96,6 +103,7 @@ ACTIVITY_CODES = frozenset(item["code"] for item in ACTIVITIES)
 IT_SUPPORT_STORED_ACTIVITIES = frozenset(
     {
         "manage_ledger",
+        "manage_suppliers",
         "manage_hr",
         "manage_daraja",
         "manage_integrations",
@@ -130,6 +138,7 @@ _ROLE_DEFAULTS: dict[str, dict[str, bool]] = {
         "pin_approval_prompt": True,
         "stk_pin_approval_prompt": True,
         "manage_ledger": True,
+        "manage_suppliers": True,
         "view_hub_balance": True,
     },
     User.Role.IT_SUPPORT: {
@@ -140,6 +149,7 @@ _ROLE_DEFAULTS: dict[str, dict[str, bool]] = {
         "manage_people": True,
         "manage_hr": True,
         "manage_ledger": True,
+        "manage_suppliers": True,
         "manage_daraja": True,
         "view_hub_balance": True,
         "manage_integrations": True,
@@ -154,6 +164,7 @@ _ROLE_DEFAULTS: dict[str, dict[str, bool]] = {
         "manage_people": True,
         "manage_hr": True,
         "manage_ledger": True,
+        "manage_suppliers": True,
         "manage_daraja": True,
         "view_hub_balance": True,
         "manage_app_settings": True,
@@ -183,28 +194,33 @@ def ensure_employee_permissions(user: User):
 
     defaults = role_default_permissions(user.role)
     perms, created = EmployeePermissions.objects.get_or_create(user=user, defaults=defaults)
-    if created:
-        return perms
-    update_fields: list[str] = []
-    for code, should_on in defaults.items():
-        if should_on and not getattr(perms, code):
-            setattr(perms, code, True)
-            update_fields.append(code)
-    if update_fields:
-        update_fields.append("updated_at")
-        perms.save(update_fields=update_fields)
+    if not created:
+        update_fields: list[str] = []
+        for code, should_on in defaults.items():
+            if should_on and not getattr(perms, code):
+                setattr(perms, code, True)
+                update_fields.append(code)
+        if update_fields:
+            update_fields.append("updated_at")
+            perms.save(update_fields=update_fields)
+    user.permissions = perms
+    user._permission_flags = perms.as_flags()
     return perms
 
 
 def permission_flags_for_user(user: User) -> dict[str, bool]:
+    """Flags for this user; one DB read per user instance, then cached on it."""
+    cached = getattr(user, "_permission_flags", None)
+    if cached is not None:
+        return cached
     from accounts.models import EmployeePermissions
 
     try:
-        perms = user.permissions
-        perms.refresh_from_db()
-        return perms.as_flags()
+        flags = user.permissions.as_flags()
     except EmployeePermissions.DoesNotExist:
-        return role_default_permissions(user.role)
+        flags = role_default_permissions(user.role)
+    user._permission_flags = flags
+    return flags
 
 
 def activity_enabled(user: User, code: str) -> bool:
@@ -247,4 +263,6 @@ def sync_permissions_from_role(user: User, *, reset: bool = False):
         for key, value in defaults.items():
             setattr(perms, key, value)
         perms.save()
+    user.permissions = perms
+    user._permission_flags = perms.as_flags()
     return perms

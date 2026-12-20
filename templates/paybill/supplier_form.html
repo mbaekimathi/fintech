@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% block title %}Edit supplier{% endblock %}
+{% block eyebrow %}Payments{% endblock %}
+{% block heading %}Edit supplier{% endblock %}
+{% block content %}
+  <section class="page-intro">
+    <div class="page-intro-copy">
+      <h2>{{ supplier.name }}</h2>
+      <p>Update payout destination and contact details.</p>
+    </div>
+  </section>
+
+  <form method="post" class="stack-panels" novalidate autocomplete="off">
+    {% csrf_token %}
+    {% if form.non_field_errors %}
+      <div class="flash flash-error">{{ form.non_field_errors|join:" " }}</div>
+    {% endif %}
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Supplier details</h2>
+          <p class="muted">Payout number is where money goes when you pay this supplier.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        {% include "partials/labeled_field.html" with field=form.name %}
+        {% include "partials/labeled_field.html" with field=form.phone %}
+        {% include "partials/labeled_field.html" with field=form.destination_type %}
+        {% include "partials/labeled_field.html" with field=form.destination %}
+        {% include "partials/labeled_field.html" with field=form.account_ref %}
+        {% include "partials/labeled_field.html" with field=form.notes %}
+      </div>
+    </section>
+
+    <div class="toolbar">
+      <button type="submit" class="btn btn-primary">Save supplier</button>
+      <a class="btn btn-ghost" href="{% url 'accounts:suppliers' %}">Cancel</a>
+    </div>
+  </form>
+
+  <form method="post" action="{% url 'accounts:suppliers' %}" class="inline-form">
+    {% csrf_token %}
+    <input type="hidden" name="intent" value="remove">
+    <input type="hidden" name="supplier_id" value="{{ supplier.pk }}">
+    <button type="submit" class="btn btn-ghost">Remove supplier</button>
+  </form>
+{% endblock %}

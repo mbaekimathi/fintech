@@ -1,5 +1,40 @@
+import threading
+
 from django.conf import settings
+from django.core.signals import request_finished, request_started
 from django.db import models
+
+_request_singletons = threading.local()
+
+
+def _begin_request_singletons(**kwargs):
+    _request_singletons.active = True
+    _request_singletons.store = {}
+
+
+def _end_request_singletons(**kwargs):
+    _request_singletons.active = False
+    _request_singletons.store = {}
+
+
+request_started.connect(_begin_request_singletons)
+request_finished.connect(_end_request_singletons)
+
+
+def request_scoped_singleton(key: str, loader):
+    """Load a pk=1 singleton row once per request; plain read outside requests."""
+    if not getattr(_request_singletons, "active", False):
+        return loader()
+    store = _request_singletons.store
+    if key not in store:
+        store[key] = loader()
+    return store[key]
+
+
+def invalidate_request_singleton(key: str) -> None:
+    store = getattr(_request_singletons, "store", None)
+    if store is not None:
+        store.pop(key, None)
 
 
 class Notification(models.Model):
@@ -79,14 +114,16 @@ class AppSettings(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
+        invalidate_request_singleton("core.AppSettings")
 
     def delete(self, *args, **kwargs):
         pass
 
     @classmethod
     def load(cls) -> "AppSettings":
-        obj, _created = cls.objects.get_or_create(pk=1)
-        return obj
+        return request_scoped_singleton(
+            "core.AppSettings", lambda: cls.objects.get_or_create(pk=1)[0]
+        )
 
 
 class PushSubscription(models.Model):

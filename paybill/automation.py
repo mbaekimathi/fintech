@@ -21,6 +21,8 @@ def monitor_ledger_queryset(monitor: CollectionMonitor):
         "connected_system",
         "money_request",
         "money_request__requester",
+        "money_request__source_paybill",
+        "money_request__daraja_operation",
     )
 
     if monitor.account_type in (

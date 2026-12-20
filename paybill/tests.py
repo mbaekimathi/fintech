@@ -194,7 +194,7 @@ class PendingTransactionsTests(TestCase):
             status=MoneyRequest.Status.PENDING,
         )
         self.client.force_login(self.it_support)
-        response = self.client.get(self._url(User.Role.IT_SUPPORT))
+        response = self.client.get(self._url(User.Role.IT_SUPPORT, "core:dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Pending transactions")
         self.assertContains(response, "0712345678")
@@ -284,7 +284,7 @@ class PendingTransactionsTests(TestCase):
             },
         )
         self.client.force_login(self.it_support)
-        response = self.client.get(self._url(User.Role.IT_SUPPORT))
+        response = self.client.get(self._url(User.Role.IT_SUPPORT, "core:dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "NX-INIT-001")
         self.assertContains(response, "Emp Loyee")
@@ -293,7 +293,7 @@ class PendingTransactionsTests(TestCase):
         self.assertContains(response, "Field visit fuel")
         self.assertContains(response, "View transfer details")
         self.assertContains(response, "Transfer details")
-        self.assertContains(response, "Reason for transfer")
+        self.assertContains(response, "Reason")
 
 
 class MoneyRequestReviewTests(TestCase):
@@ -369,7 +369,7 @@ class MoneyRequestReviewTests(TestCase):
         )
         self.assertRedirects(
             response,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -400,7 +400,7 @@ class MoneyRequestReviewTests(TestCase):
                 )
         self.assertRedirects(
             response,
-            self._url(User.Role.IT_SUPPORT, "paybill:transactions"),
+            self._url(User.Role.IT_SUPPORT, "core:dashboard"),
             fetch_redirect_response=False,
         )
         req.refresh_from_db()
@@ -596,7 +596,7 @@ class EnsureLedgerShowsInitiatorCategoryTests(TestCase):
         ensure_money_request_ledger_entry(req, operation)
 
         self.client.force_login(self.it_support)
-        response = self.client.get(self._url(User.Role.IT_SUPPORT))
+        response = self.client.get(self._url(User.Role.IT_SUPPORT, "core:dashboard"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Kimathi Mbae")
         self.assertContains(response, "Office supplies")
@@ -799,3 +799,86 @@ class CollectionApiKeyRotateTests(TestCase):
         self.assertContains(response, 'id="rotated-collection-api-key"')
         self.assertContains(response, "cm_")
         self.assertContains(response, self.monitor.collection_code)
+
+
+class CashBookReportTests(TestCase):
+    def setUp(self):
+        self.paybill = PaybillAccount.objects.create(
+            paybill_number="888444",
+            account_name="Hub Paybill",
+            is_active=True,
+        )
+        self.admin = UserModel.objects.create_user(
+            staff_code="300111",
+            password="test-pass-123",
+            email="admin.cashbook@example.com",
+            role=User.Role.ADMIN,
+            is_approved=True,
+        )
+        self.employee = UserModel.objects.create_user(
+            staff_code="300112",
+            password="test-pass-123",
+            email="employee.cashbook@example.com",
+            role=User.Role.EMPLOYEE,
+            is_approved=True,
+        )
+
+    def _url(self, role: str, query: str = "") -> str:
+        token = set_current_role_slug(role_to_slug(role))
+        try:
+            return reverse("paybill:cash-book") + query
+        finally:
+            reset_current_role_slug(token)
+
+    def test_cash_book_shows_opening_and_closing_balances(self):
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from paybill.models import LedgerEntry
+
+        prior = LedgerEntry.objects.create(
+            reference="NX-CB-OPEN",
+            paybill_account=self.paybill,
+            direction=LedgerEntry.Direction.IN,
+            amount=Decimal("1000.00"),
+            status=LedgerEntry.Status.COMPLETED,
+        )
+        LedgerEntry.objects.filter(pk=prior.pk).update(
+            posted_at=timezone.now() - timedelta(days=1)
+        )
+        LedgerEntry.objects.create(
+            reference="NX-CB-IN",
+            paybill_account=self.paybill,
+            direction=LedgerEntry.Direction.IN,
+            amount=Decimal("500.00"),
+            status=LedgerEntry.Status.COMPLETED,
+        )
+        LedgerEntry.objects.create(
+            reference="NX-CB-OUT",
+            paybill_account=self.paybill,
+            direction=LedgerEntry.Direction.OUT,
+            amount=Decimal("200.00"),
+            status=LedgerEntry.Status.COMPLETED,
+        )
+        LedgerEntry.objects.create(
+            reference="NX-CB-PEND",
+            paybill_account=self.paybill,
+            direction=LedgerEntry.Direction.OUT,
+            amount=Decimal("999.00"),
+            status=LedgerEntry.Status.PENDING,
+        )
+        self.client.force_login(self.admin)
+        response = self.client.get(self._url(User.Role.ADMIN))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Opening balance")
+        self.assertContains(response, "KES 1000.00")
+        self.assertContains(response, "KES 500.00")
+        self.assertContains(response, "KES 200.00")
+        self.assertContains(response, "KES 1300.00")
+        self.assertNotContains(response, "NX-CB-PEND")
+
+    def test_employee_cannot_open_cash_book(self):
+        self.client.force_login(self.employee)
+        response = self.client.get(self._url(User.Role.EMPLOYEE))
+        self.assertEqual(response.status_code, 403)

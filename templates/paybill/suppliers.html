@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Suppliers{% endblock %}
+{% block eyebrow %}Payments{% endblock %}
+{% block heading %}Supplier accounts{% endblock %}
+{% block content %}
+  <div
+    x-data="{ registerOpen: {% if form.errors %}true{% else %}false{% endif %} }"
+    @keydown.escape.window="registerOpen = false"
+  >
+    <section class="page-intro">
+      <div class="page-intro-copy">
+        <h2>Supplier accounts</h2>
+        <p>Open a supplier's portal to pay them and track every payment on their account.</p>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div>
+          <h2>Suppliers</h2>
+          <p class="muted">{{ suppliers|length }} registered · select a supplier to open their portal.</p>
+        </div>
+        <a href="#" class="btn btn-primary" @click.prevent="registerOpen = true">Register supplier</a>
+      </div>
+      {% if suppliers %}
+        <div class="table-wrap">
+          <table class="data responsive-table--cards">
+            <thead>
+              <tr>
+                <th scope="col">Name</th>
+                <th scope="col">Contact</th>
+                <th scope="col">Pays to</th>
+                <th scope="col">Notes</th>
+                <th scope="col"><span class="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for supplier in suppliers %}
+                <tr>
+                  <td data-label="Name">
+                    <a href="{% url 'accounts:supplier-detail' supplier.pk %}"><strong>{{ supplier.name }}</strong></a>
+                  </td>
+                  <td data-label="Contact">{{ supplier.phone|default:"—" }}</td>
+                  <td data-label="Pays to">{{ supplier.destination_label }}</td>
+                  <td data-label="Notes">{{ supplier.notes|default:"—" }}</td>
+                  <td class="responsive-table-actions" data-label="">
+                    <a class="btn btn-primary btn-small" href="{% url 'accounts:supplier-detail' supplier.pk %}">Open portal</a>
+                  </td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="automation-empty">
+          <p class="automation-empty-title">No supplier accounts yet</p>
+          <p class="muted">Register a supplier to create their account and start paying them.</p>
+          <button type="button" class="btn btn-primary" @click="registerOpen = true">Register supplier</button>
+        </div>
+      {% endif %}
+    </section>
+
+    {% include "partials/supplier_register_modal.html" %}
+  </div>
+{% endblock %}

@@ -845,11 +845,27 @@ class DarajaUnifiedForm(DarajaSetupForm):
 
     def save(self, commit=True):
         posted = set(self.data.keys())
-        for name in self.Meta.fields:
-            field = self.fields.get(name)
-            is_checkbox = isinstance(getattr(field, "widget", None), forms.CheckboxInput)
-            if name not in posted and not is_checkbox and name not in ("channel", "hub_paybill"):
-                self.cleaned_data[name] = getattr(self.instance, name)
+        rendered_raw = self.data.get("rendered_fields")
+        rendered = (
+            {name.strip() for name in rendered_raw.split(",") if name.strip()}
+            if rendered_raw
+            else None
+        )
+        if rendered is not None and self.instance.pk:
+            # The simplified page only renders a subset of fields. Anything not
+            # rendered keeps its stored value, including checkboxes.
+            stored = DarajaConfig.objects.filter(pk=self.instance.pk).first()
+            if stored:
+                for name in self.Meta.fields:
+                    if name in posted or name in rendered or name in ("channel", "hub_paybill"):
+                        continue
+                    setattr(self.instance, name, getattr(stored, name))
+        else:
+            for name in self.Meta.fields:
+                field = self.fields.get(name)
+                is_checkbox = isinstance(getattr(field, "widget", None), forms.CheckboxInput)
+                if name not in posted and not is_checkbox and name not in ("channel", "hub_paybill"):
+                    self.cleaned_data[name] = getattr(self.instance, name)
         if self.data.get("intent") == "enable":
             self.cleaned_data["b2b_enabled"] = True
         instance = super().save(commit=False)
@@ -906,6 +922,16 @@ class StkPromptForm(forms.Form):
 
 
 class UtilityTransferForm(forms.Form):
+    DIRECTION_TO_WORKING = "to_working"
+    DIRECTION_TO_UTILITY = "to_utility"
+
+    direction = forms.ChoiceField(
+        choices=(
+            (DIRECTION_TO_WORKING, "Utility → Working"),
+            (DIRECTION_TO_UTILITY, "Working → Utility"),
+        ),
+        required=False,
+    )
     amount = forms.DecimalField(
         label="Amount (KES)",
         min_value=1,
@@ -917,7 +943,7 @@ class UtilityTransferForm(forms.Form):
 
 class BalanceQueryForm(forms.Form):
     identifier = forms.ChoiceField(
-        label="Query",
+        label="Check float on",
         choices=(
             ("4", "Paybill / organization shortcode"),
             ("2", "Till number"),

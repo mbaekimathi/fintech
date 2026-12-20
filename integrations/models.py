@@ -6,6 +6,7 @@ from django.db import models
 from django.utils import timezone
 
 from accounts.fields import MysqlBooleanEnumField, MysqlChoiceEnumField
+from core.models import invalidate_request_singleton, request_scoped_singleton
 from paybill.models import ConnectedSystem, PaybillAccount
 
 
@@ -396,6 +397,7 @@ class DarajaConfig(models.Model):
     def save(self, *args, **kwargs):
         self.pk = 1
         super().save(*args, **kwargs)
+        invalidate_request_singleton("integrations.DarajaConfig")
 
     def delete(self, *args, **kwargs):
         pass
@@ -407,8 +409,9 @@ class DarajaConfig(models.Model):
 
     @classmethod
     def load(cls) -> "DarajaConfig":
-        obj, _created = cls.objects.get_or_create(pk=1)
-        return obj
+        return request_scoped_singleton(
+            "integrations.DarajaConfig", lambda: cls.objects.get_or_create(pk=1)[0]
+        )
 
     def secret_is_set(self, field: str) -> bool:
         return bool(getattr(self, field, "").strip())

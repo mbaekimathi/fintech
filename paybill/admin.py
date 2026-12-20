@@ -7,6 +7,7 @@ from paybill.models import (
     LedgerEntry,
     MoneyRequest,
     PaybillAccount,
+    Supplier,
 )
 
 
@@ -73,6 +74,22 @@ class CollectionMonitorCredentialAdmin(admin.ModelAdmin):
     list_display = ("monitor", "name", "key_prefix", "is_active", "last_used_at", "created_at")
     list_filter = ("is_active",)
     search_fields = ("monitor__collection_code", "monitor__label", "key_prefix")
+
+
+@admin.register(Supplier)
+class SupplierAdmin(admin.ModelAdmin):
+    list_display = (
+        "name",
+        "phone",
+        "destination_type",
+        "destination",
+        "account_ref",
+        "is_active",
+        "created_by",
+        "created_at",
+    )
+    list_filter = ("destination_type", "is_active")
+    search_fields = ("name", "phone", "destination", "account_ref", "notes")
 
 
 @admin.register(MoneyRequest)

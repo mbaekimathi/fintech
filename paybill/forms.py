@@ -3,7 +3,7 @@ from decimal import Decimal
 
 from django import forms
 
-from paybill.models import CollectionMonitor, MoneyRequest
+from paybill.models import CollectionMonitor, MoneyRequest, Supplier
 
 FIELD = {"class": "field"}
 SELECT = {"class": "select"}
@@ -116,6 +116,159 @@ class MoneyRequestForm(forms.ModelForm):
         if dest_type == MoneyRequest.DestinationType.PAYBILL and not account_ref:
             self.add_error("account_ref", "Enter the account number for that paybill.")
         return cleaned
+
+
+class SupplierForm(forms.ModelForm):
+    class Meta:
+        model = Supplier
+        fields = (
+            "name",
+            "phone",
+            "destination_type",
+            "destination",
+            "account_ref",
+            "notes",
+        )
+        widgets = {
+            "name": forms.TextInput(
+                attrs={**FIELD, "placeholder": "e.g. Nakumatt Supplies Ltd"}
+            ),
+            "phone": forms.TextInput(
+                attrs={
+                    **FIELD,
+                    "inputmode": "tel",
+                    "autocomplete": "off",
+                    "placeholder": "07XX XXX XXX (optional)",
+                }
+            ),
+            "destination_type": forms.Select(attrs=SELECT),
+            "destination": forms.TextInput(
+                attrs={
+                    **FIELD,
+                    "inputmode": "numeric",
+                    "autocomplete": "off",
+                    "placeholder": "Phone, paybill, or till",
+                }
+            ),
+            "account_ref": forms.TextInput(
+                attrs={
+                    **FIELD,
+                    "autocomplete": "off",
+                    "placeholder": "Account number on that paybill",
+                }
+            ),
+            "notes": forms.TextInput(
+                attrs={
+                    **FIELD,
+                    "autocomplete": "off",
+                    "placeholder": "Optional — what they supply, terms, etc.",
+                    "maxlength": "255",
+                }
+            ),
+        }
+        labels = {
+            "name": "Supplier name",
+            "phone": "Contact phone",
+            "destination_type": "Pay via",
+            "destination": "Payout number",
+            "account_ref": "Paybill account no.",
+            "notes": "Notes",
+        }
+        help_texts = {
+            "destination": "Where money is sent when you pay this supplier.",
+            "account_ref": "Required when paying a paybill.",
+        }
+
+    def clean_destination(self):
+        from integrations.daraja_client import kenya_msisdn
+
+        raw = (self.cleaned_data.get("destination") or "").strip()
+        dest_type = self.cleaned_data.get("destination_type") or self.data.get(
+            "destination_type"
+        )
+        if dest_type == MoneyRequest.DestinationType.PHONE:
+            try:
+                return kenya_msisdn(raw)
+            except Exception as exc:
+                raise forms.ValidationError(str(exc)) from exc
+        return re.sub(r"\D", "", raw)
+
+    def clean_account_ref(self):
+        return (self.cleaned_data.get("account_ref") or "").strip()
+
+    def clean(self):
+        cleaned = super().clean()
+        dest_type = cleaned.get("destination_type")
+        destination = cleaned.get("destination") or ""
+        if not dest_type or not destination:
+            return cleaned
+
+        if dest_type == MoneyRequest.DestinationType.PHONE:
+            if not cleaned.get("phone"):
+                cleaned["phone"] = destination
+            cleaned["account_ref"] = ""
+            return cleaned
+
+        if destination.startswith("254") or len(destination) >= 10:
+            self.add_error(
+                "destination",
+                "That looks like a phone number. Choose Phone number, or enter a paybill / till.",
+            )
+            return cleaned
+        if len(destination) < 5 or len(destination) > 8:
+            label = "till" if dest_type == MoneyRequest.DestinationType.TILL else "paybill"
+            self.add_error("destination", f"Enter a valid {label} number (5–8 digits).")
+            return cleaned
+        if dest_type == MoneyRequest.DestinationType.PAYBILL:
+            if not cleaned.get("account_ref"):
+                self.add_error("account_ref", "Enter the account number for that paybill.")
+        else:
+            cleaned["account_ref"] = ""
+        return cleaned
+
+
+class SupplierPaymentForm(forms.Form):
+    amount = forms.DecimalField(
+        label="Amount (KES)",
+        min_value=Decimal("1"),
+        decimal_places=2,
+        max_digits=12,
+        widget=forms.NumberInput(
+            attrs={**FIELD, "min": "1", "step": "1", "inputmode": "decimal"}
+        ),
+    )
+    reason = forms.CharField(
+        label="Reason",
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(
+            attrs={
+                **FIELD,
+                "autocomplete": "off",
+                "placeholder": "What is this payment for?",
+                "maxlength": "255",
+            }
+        ),
+    )
+    invoice_ref = forms.CharField(
+        label="Invoice code",
+        max_length=64,
+        required=False,
+        widget=forms.TextInput(
+            attrs={
+                **FIELD,
+                "autocomplete": "off",
+                "placeholder": "e.g. INV-0012 (optional)",
+                "maxlength": "64",
+            }
+        ),
+    )
+
+    def clean_reason(self):
+        return (self.cleaned_data.get("reason") or "").strip()
+
+    def clean_invoice_ref(self):
+        return (self.cleaned_data.get("invoice_ref") or "").strip()
 
 
 class CollectionMonitorForm(forms.ModelForm):
@@ -257,19 +410,11 @@ class CollectionMonitorPayoutForm(forms.ModelForm):
         }
         labels = {
             "auto_payout_enabled": "Auto-send after collection",
-            "auto_payout_utility_first": "Utility→working first",
+            "auto_payout_utility_first": "Move float first",
             "auto_payout_destination_type": "Send to",
             "auto_payout_destination": "Destination",
             "auto_payout_account_ref": "Paybill account no.",
         }
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        if not self.data and self.instance.account_type in (
-            CollectionMonitor.AccountType.PAYBILL,
-            CollectionMonitor.AccountType.TILL,
-        ):
-            self.fields["auto_payout_utility_first"].initial = True
 
     def clean(self):
         from paybill.auto_payout import normalize_client_phone
@@ -280,15 +425,6 @@ class CollectionMonitorPayoutForm(forms.ModelForm):
             return cleaned
 
         dest_type = cleaned.get("auto_payout_destination_type") or MoneyRequest.DestinationType.PHONE
-        if dest_type in (
-            MoneyRequest.DestinationType.PAYBILL,
-            MoneyRequest.DestinationType.TILL,
-        ) and not cleaned.get("auto_payout_utility_first"):
-            self.add_error(
-                "auto_payout_utility_first",
-                "Turn on utility→working before paybill or till payouts.",
-            )
-            return cleaned
         raw = (cleaned.get("auto_payout_destination") or "").strip()
         if not raw:
             self.add_error("auto_payout_destination", "Enter where funds should be sent.")

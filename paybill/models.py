@@ -140,6 +140,7 @@ class MoneyRequest(models.Model):
         MEALS = "MEALS", "Meals & entertainment"
         CLIENT = "CLIENT", "Client / project"
         EQUIPMENT = "EQUIPMENT", "Equipment"
+        SUPPLIER = "SUPPLIER", "Supplier payment"
         OTHER = "OTHER", "Other"
 
     class DestinationType(models.TextChoices):
@@ -178,6 +179,11 @@ class MoneyRequest(models.Model):
         blank=True,
         help_text="Account number when sending to a paybill.",
     )
+    invoice_ref = models.CharField(
+        max_length=64,
+        blank=True,
+        help_text="Supplier invoice code/reference recorded for bookkeeping.",
+    )
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     reason = models.CharField(max_length=255)
     status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
@@ -207,6 +213,14 @@ class MoneyRequest(models.Model):
         null=True,
         blank=True,
         help_text="When a reviewer opened this request. Status stays Pending.",
+    )
+    supplier = models.ForeignKey(
+        "Supplier",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="money_requests",
+        help_text="Supplier paid by this request when raised from Supplier accounts.",
     )
     daraja_operation = models.OneToOneField(
         "integrations.DarajaOperation",
@@ -244,6 +258,55 @@ class MoneyRequest(models.Model):
         self.viewed_by = user if getattr(user, "is_authenticated", False) else None
         self.save(update_fields=["viewed_at", "viewed_by", "updated_at"])
         return True
+
+
+class Supplier(models.Model):
+    """Saved payee registered in Supplier accounts; payouts reuse its destination."""
+
+    name = models.CharField(max_length=160)
+    phone = models.CharField(
+        max_length=20,
+        blank=True,
+        help_text="Contact phone for the supplier.",
+    )
+    destination_type = models.CharField(
+        max_length=12,
+        choices=MoneyRequest.DestinationType.choices,
+        default=MoneyRequest.DestinationType.PHONE,
+        help_text="Where payouts to this supplier are sent.",
+    )
+    destination = models.CharField(
+        max_length=20,
+        help_text="Phone, paybill, or till that receives payouts.",
+    )
+    account_ref = models.CharField(
+        max_length=64,
+        blank=True,
+        help_text="Account number when paying a paybill.",
+    )
+    notes = models.CharField(max_length=255, blank=True)
+    is_active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="suppliers",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_destination_type_display()} {self.destination})"
+
+    def destination_label(self) -> str:
+        label = f"{self.get_destination_type_display()} · {self.destination}"
+        if self.account_ref:
+            label = f"{label} / {self.account_ref}"
+        return label
 
 
 class CollectionMonitor(models.Model):
@@ -293,7 +356,7 @@ class CollectionMonitor(models.Model):
     )
     auto_payout_enabled = models.BooleanField(
         default=False,
-        help_text="When on, each completed inbound collection is sent to the client phone via B2C.",
+        help_text="When on, each completed inbound collection is sent to the saved destination (phone, paybill, or till).",
     )
     auto_payout_phone = models.CharField(
         max_length=20,
@@ -318,7 +381,7 @@ class CollectionMonitor(models.Model):
     )
     auto_payout_utility_first = models.BooleanField(
         default=False,
-        help_text="Move collected amount from utility to working float before B2B/B2C payout.",
+        help_text="Optional float move before payout (utility↔working, matched to the destination). Off = send directly and auto-move only if Safaricom reports insufficient balance.",
     )
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(

@@ -122,23 +122,6 @@
               class="automations-account-payout-form"
               x-data="{
                 destType: '{{ payout_form.auto_payout_destination_type.value|default:'PHONE'|escapejs }}',
-                utilityFirst: false,
-                needsUtility() {
-                  return this.destType === 'PAYBILL' || this.destType === 'TILL';
-                },
-                syncUtilityCheckbox() {
-                  const cb = document.getElementById('id_auto_payout_utility_first');
-                  if (cb) this.utilityFirst = cb.checked;
-                },
-                syncDestTypeSelect() {
-                  const sel = document.getElementById('id_auto_payout_destination_type');
-                  if (!sel) return;
-                  for (const opt of sel.options) {
-                    if (opt.value === 'PAYBILL' || opt.value === 'TILL') {
-                      opt.disabled = !this.utilityFirst;
-                    }
-                  }
-                },
                 syncDestType() {
                   const dest = document.getElementById('id_auto_payout_destination');
                   const ref = document.getElementById('id_auto_payout_account_ref');
@@ -156,35 +139,16 @@
                   }
                 },
                 onFormChange(event) {
-                  if (event.target.id === 'id_auto_payout_utility_first') {
-                    this.syncUtilityCheckbox();
-                    if (!this.utilityFirst && this.needsUtility()) {
-                      this.destType = 'PHONE';
-                      const sel = document.getElementById('id_auto_payout_destination_type');
-                      if (sel) sel.value = 'PHONE';
-                    }
-                    this.syncDestTypeSelect();
-                    this.syncDestType();
-                    return;
-                  }
                   if (event.target.id === 'id_auto_payout_destination_type') {
-                    const next = event.target.value;
-                    if ((next === 'PAYBILL' || next === 'TILL') && !this.utilityFirst) {
-                      event.target.value = this.destType;
-                      return;
-                    }
-                    this.destType = next;
+                    this.destType = event.target.value;
                     this.syncDestType();
                   }
                 },
                 init() {
                   const sel = document.getElementById('id_auto_payout_destination_type');
                   if (sel && sel.value) this.destType = sel.value;
-                  this.syncUtilityCheckbox();
-                  this.syncDestTypeSelect();
                   this.syncDestType();
                   this.$watch('destType', () => this.syncDestType());
-                  this.$watch('utilityFirst', () => this.syncDestTypeSelect());
                 }
               }"
               @change="onFormChange($event)"
@@ -195,7 +159,7 @@
               <div class="automations-account-payout-head">
                 <div>
                   <p class="automations-account-payout-title">After each collection</p>
-                  <p class="automations-account-payout-sub muted">Automate float move and payout to your client.</p>
+                  <p class="automations-account-payout-sub muted">Auto-send collected money to a phone, paybill, or till.</p>
                 </div>
                 <label class="automations-account-payout-toggle">
                   {{ payout_form.auto_payout_enabled }}
@@ -207,24 +171,17 @@
               <div class="automations-account-payout-flow" aria-hidden="true">
                 <span class="automations-account-payout-step">In</span>
                 <span class="automations-account-payout-arrow">→</span>
-                <span class="automations-account-payout-step automations-account-payout-step--optional">Utility→Working</span>
+                <span class="automations-account-payout-step automations-account-payout-step--optional">Float move (only if needed)</span>
                 <span class="automations-account-payout-arrow">→</span>
                 <span class="automations-account-payout-step automations-account-payout-step--out">Client</span>
               </div>
 
-              <label
-                class="automations-account-payout-utility check-row"
-                :class="{ 'automations-account-payout-utility--highlight': !utilityFirst }"
-              >
+              <label class="automations-account-payout-utility check-row">
                 {{ payout_form.auto_payout_utility_first }}
                 <span>
-                  Move <strong>utility</strong> to <strong>working</strong> before sending.
+                  Move <strong>float</strong> before sending (optional).
                   <span class="automations-account-payout-utility-note muted">
-                    {% if row.account_type == 'PAYBILL' or row.account_type == 'TILL' %}
-                      Recommended for B2C to a phone — each collection usually lands in utility float. Leave off only if working float already covers payouts.
-                    {% else %}
-                      Required when send-to is another paybill or till.
-                    {% endif %}
+                    Leave off — payouts send directly, and if Safaricom reports insufficient balance the right float move (utility↔working) runs automatically and the payout retries. Turn on only if this shortcode always needs the payout bucket funded first.
                   </span>
                 </span>
               </label>

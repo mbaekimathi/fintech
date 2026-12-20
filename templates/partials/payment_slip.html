@@ -1,0 +1,85 @@
+<div class="payment-slip">
+  <div class="payment-slip__hero">
+    <div class="payment-slip__hero-row">
+      <div class="payment-slip__who">
+        <strong>{{ payslip_employee.get_full_name|default:payslip_employee.email }}</strong>
+        <span>{{ payslip_employee.get_role_display }}{% if payslip_employee.department %} · {{ payslip_employee.department }}{% endif %}</span>
+      </div>
+      <span class="payment-slip__pill {% if payment.is_full_payment %}payment-slip__pill--paid{% else %}payment-slip__pill--partial{% endif %}">{{ payment.payment_label }}</span>
+    </div>
+    <div class="payment-slip__amount">
+      <span class="payment-slip__amount-label">Amount paid · {{ payment.created_at|date:"d M Y" }}</span>
+      <span class="payment-slip__amount-value">{{ payment.currency }} {{ payment.amount|floatformat:2 }}</span>
+      {% if payment.advance_deduction %}
+        <span class="payment-slip__amount-note">after {{ payment.currency }} {{ payment.advance_deduction|floatformat:2 }} advance deduction</span>
+      {% endif %}
+    </div>
+  </div>
+
+  <dl class="payment-slip__rows">
+    <div class="payment-slip__row">
+      <dt>Period</dt>
+      <dd>{{ payment.created_at|date:"F Y" }}</dd>
+    </div>
+    {% if salary %}
+      <div class="payment-slip__row">
+        <dt>Basic salary</dt>
+        <dd class="mono">{{ salary.currency }} {{ salary.basic_salary|floatformat:2 }}</dd>
+      </div>
+      <div class="payment-slip__row payment-slip__row--total">
+        <dt>Gross pay</dt>
+        <dd class="mono">{{ salary.currency }} {{ salary.amount|floatformat:2 }}</dd>
+      </div>
+    {% endif %}
+    <div class="payment-slip__row">
+      <dt>Reference</dt>
+      <dd class="mono">{{ payment.reference|default:"—" }}</dd>
+    </div>
+    {% if payment.note %}
+      <div class="payment-slip__row">
+        <dt>Note</dt>
+        <dd>{{ payment.note }}</dd>
+      </div>
+    {% endif %}
+    <div class="payment-slip__row">
+      <dt>Paid on</dt>
+      <dd>{{ payment.created_at|date:"d M Y H:i" }}</dd>
+    </div>
+    {% if payment.paid_by %}
+      <div class="payment-slip__row">
+        <dt>Recorded by</dt>
+        <dd>{{ payment.paid_by.get_full_name|default:payment.paid_by.email }}</dd>
+      </div>
+    {% endif %}
+  </dl>
+
+  {% if salary %}
+    <div class="payment-slip__group">
+      <span class="payment-slip__group-title">Statutory &amp; payout</span>
+      <dl class="payment-slip__rows">
+        <div class="payment-slip__row">
+          <dt>National ID / passport</dt>
+          <dd class="mono">{{ salary.national_id|default:"—" }}</dd>
+        </div>
+        <div class="payment-slip__row">
+          <dt>KRA PIN</dt>
+          <dd class="mono">{{ salary.kra_pin|default:"—" }}</dd>
+        </div>
+        <div class="payment-slip__row">
+          <dt>NSSF number</dt>
+          <dd class="mono">{{ salary.nssf_number|default:"—" }}</dd>
+        </div>
+        <div class="payment-slip__row">
+          <dt>SHIF / SHA number</dt>
+          <dd class="mono">{{ salary.shif_number|default:"—" }}</dd>
+        </div>
+        <div class="payment-slip__row">
+          <dt>Payout method</dt>
+          <dd>
+            {{ salary.get_payment_method_display }}{% if salary.mpesa_number %} · {{ salary.mpesa_number }}{% elif salary.bank_name %} · {{ salary.bank_name }}{% if salary.bank_branch %}, {{ salary.bank_branch }}{% endif %}{% endif %}
+          </dd>
+        </div>
+      </dl>
+    </div>
+  {% endif %}
+</div>

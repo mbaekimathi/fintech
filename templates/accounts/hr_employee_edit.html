@@ -8,7 +8,7 @@
       <h2>{{ employee.staff_code }} · {{ employee.get_full_name|default:employee.email }}</h2>
       <p>Update employee details. Change roles on People; toggle activities on Employee permissions.</p>
     </div>
-    <a class="btn btn-ghost btn-small" href="{% url 'accounts:hr-employees' %}">Back</a>
+    <a class="btn btn-ghost btn-small" href="{% url 'accounts:hr' %}">Back</a>
   </section>
 
   <section class="panel">
@@ -25,9 +25,22 @@
         {% include "partials/labeled_field.html" with field=form.department span="2" %}
         {% include "partials/labeled_field.html" with field=form.is_active span="2" %}
       </div>
+
+      <div class="panel-head">
+        <div>
+          <h2>Passwords</h2>
+          <p class="muted">Reset the 6-digit login password or the payment approval password. Blank fields keep the current values.</p>
+        </div>
+      </div>
+      <div class="form-grid">
+        {% include "partials/labeled_field.html" with field=form.new_password1 secret=True %}
+        {% include "partials/labeled_field.html" with field=form.new_password2 secret=True %}
+        {% include "partials/labeled_field.html" with field=form.new_approval_password1 secret=True %}
+        {% include "partials/labeled_field.html" with field=form.new_approval_password2 secret=True %}
+      </div>
       <div class="toolbar">
         <button type="submit" class="btn btn-primary">Save changes</button>
-        <a class="btn btn-ghost" href="{% url 'accounts:hr-employees' %}">Cancel</a>
+        <a class="btn btn-ghost" href="{% url 'accounts:hr' %}">Cancel</a>
       </div>
     </form>
   </section>

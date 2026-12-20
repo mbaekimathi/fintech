@@ -1,0 +1,64 @@
+<div class="salary-section">
+  <h3>Salary package</h3>
+  <div class="table-wrap">
+    <table class="data">
+      <tbody>
+        <tr>
+          <td>Basic salary</td>
+          <td class="mono">{{ salary.currency }} {{ salary.basic_salary|floatformat:2 }}</td>
+        </tr>
+        <tr>
+          <th>Gross pay</th>
+          <th class="mono">{{ salary.currency }} {{ salary.amount|floatformat:2 }}</th>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="salary-section">
+  <h3>Statutory &amp; payout details</h3>
+  <div class="table-wrap">
+    <table class="data">
+      <tbody>
+        <tr>
+          <td>National ID / passport</td>
+          <td class="mono">{{ salary.national_id|default:"—" }}</td>
+        </tr>
+        <tr>
+          <td>KRA PIN</td>
+          <td class="mono">{{ salary.kra_pin|default:"—" }}</td>
+        </tr>
+        <tr>
+          <td>NSSF number</td>
+          <td class="mono">{{ salary.nssf_number|default:"—" }}</td>
+        </tr>
+        <tr>
+          <td>SHIF / SHA number</td>
+          <td class="mono">{{ salary.shif_number|default:"—" }}</td>
+        </tr>
+        <tr>
+          <td>Payout method</td>
+          <td>
+            {{ salary.get_payment_method_display }}
+            {% if salary.payment_method == "BANK" and salary.bank_name %}
+              · {{ salary.bank_name }}{% if salary.bank_branch %}, {{ salary.bank_branch }}{% endif %}{% if salary.bank_account_number %} · <span class="mono">{{ salary.bank_account_number }}</span>{% endif %}
+            {% elif salary.payment_method == "MPESA" and salary.mpesa_number %}
+              · <span class="mono">{{ salary.mpesa_number }}</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% if salary.notes %}
+          <tr>
+            <td>Notes</td>
+            <td>{{ salary.notes }}</td>
+          </tr>
+        {% endif %}
+        <tr>
+          <td>Last updated</td>
+          <td>{{ salary.updated_at|date:"d M Y H:i" }}{% if salary.updated_by %} by {{ salary.updated_by.get_full_name|default:salary.updated_by.email }}{% endif %}</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>

@@ -22,14 +22,12 @@ SETTINGS_NAV = [
 SETTINGS_URLS = {"core:settings", "core:app-settings"}
 HR_NAV = [
     {"name": "Pending approvals", "url": "accounts:hr-pending", "icon": "people"},
-    {"name": "Employee management", "url": "accounts:hr-employees", "icon": "people"},
     {"name": "Employee permissions", "url": "accounts:hr-permissions", "icon": "people"},
     {"name": "Employee salaries", "url": "accounts:hr-salaries", "icon": "card"},
 ]
 HR_URLS = {
     "accounts:hr",
     "accounts:hr-pending",
-    "accounts:hr-employees",
     "accounts:hr-employee-edit",
     "accounts:hr-permissions",
     "accounts:hr-salaries",
@@ -40,21 +38,42 @@ HR_URLS = {
 
 COLLECTIONS_NAV = [
     {"name": "Automations", "url": "paybill:automations", "icon": "card"},
+    {"name": "Cash book", "url": "paybill:cash-book", "icon": "flow"},
 ]
 COLLECTIONS_URLS = {
     "paybill:automations",
     "paybill:automation-account",
+    "paybill:cash-book",
+}
+
+SUPPLIERS_NAV = {"name": "Suppliers", "url": "accounts:suppliers", "icon": "people"}
+SUPPLIERS_URLS = {
+    "accounts:suppliers",
+    "accounts:supplier-detail",
+    "accounts:supplier-edit",
+}
+
+PAYSLIP_NAV = {"name": "Payslip", "url": "accounts:payslip", "icon": "card"}
+PAYSLIP_URLS = {
+    "accounts:payslip",
+    "accounts:hr-payslip",
 }
 
 
 def _section_items(user):
-    items = [
-        {"name": "Transactions", "url": "paybill:transactions", "icon": "flow"},
-    ]
+    from paybill.views import transactions_live_on_dashboard
+
+    items = []
+    # Hide the standalone link when transactions are merged into the dashboard —
+    # the URL just redirects to core:dashboard and duplicates the first link.
+    if not transactions_live_on_dashboard(user):
+        items.append({"name": "Transactions", "url": "paybill:transactions", "icon": "flow"})
     if user.can_manage_ledger():
         items.extend(COLLECTIONS_NAV)
-    if user.can_manage_users():
-        items.append({"name": "People", "url": "accounts:users", "icon": "people"})
+    if user.can_manage_suppliers():
+        items.append(dict(SUPPLIERS_NAV))
+    if user.effective_role != User.Role.CLIENT:
+        items.append(dict(PAYSLIP_NAV))
     if user.can_manage_hr():
         items.append({"name": "HR", "url": "accounts:hr", "icon": "people"})
     return items
@@ -114,8 +133,8 @@ def shell(request):
             or (stk_pin_approval_required_for_user and not reviewer_has_phone)
             or (
                 stk_pin_approval_required_for_user
-                and not approval_phone_stk_enabled()
-                and not approval_sms_otp_enabled()
+                and not approval_phone_stk
+                and not approval_sms_otp
                 and not reviewer_has_approval_password
             )
         )
@@ -134,8 +153,17 @@ def shell(request):
             nav.append({"name": "HR", "url": "accounts:hr", "icon": "people"})
             nav.extend(HR_NAV)
         elif current in COLLECTIONS_URLS and user.can_manage_ledger():
-            nav.append({"name": "Transactions", "url": "paybill:transactions", "icon": "flow"})
+            from paybill.views import transactions_live_on_dashboard
+
+            if not transactions_live_on_dashboard(user):
+                nav.append(
+                    {"name": "Transactions", "url": "paybill:transactions", "icon": "flow"}
+                )
             nav.extend(COLLECTIONS_NAV)
+        elif current in SUPPLIERS_URLS and user.can_manage_suppliers():
+            nav.append(dict(SUPPLIERS_NAV))
+        elif current in PAYSLIP_URLS:
+            nav.append(dict(PAYSLIP_NAV))
         elif current == GLOBAL_NAV["url"]:
             nav.extend(sections)
         else:
