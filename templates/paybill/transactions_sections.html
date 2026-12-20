@@ -53,7 +53,6 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
         <tbody
           data-pending-requests-tbody
           data-can-review="{% if can_review_requests %}1{% else %}0{% endif %}"
-          data-approval-required="{% if app_approval_required_for_user or stk_pin_approval_required_for_user %}1{% else %}0{% endif %}"
         >
           {% for row in pending_requests %}
             <tr>
@@ -127,22 +126,6 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
                     >
                       {% csrf_token %}
                       <input type="hidden" name="intent" value="approve">
-                      {% if app_approval_required_for_user or stk_pin_approval_required_for_user %}
-                        <div class="approval-inline-pin" data-approval-inline>
-                          <label class="sr-only" for="approval-pin-{{ row.pk }}">Approval password</label>
-                          <input
-                            id="approval-pin-{{ row.pk }}"
-                            type="password"
-                            name="approval_pin"
-                            class="pin-field approval-pin-inline"
-                            inputmode="numeric"
-                            maxlength="6"
-                            autocomplete="current-password"
-                            placeholder="6-digit PIN"
-                            aria-label="6-digit approval password"
-                          >
-                        </div>
-                      {% endif %}
                       <button type="submit" class="btn btn-primary btn-small">Approve &amp; send</button>
                     </form>
                     <form method="post" action="{% url 'paybill:money-request-review' row.pk %}" class="inline-form">
@@ -236,7 +219,7 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
             </td>
             <td data-label="Paybill">{{ row.paybill_account.paybill_number }}</td>
             <td data-label="Amount">{{ row.currency }} {{ row.amount }}</td>
-            <td data-label="Status"><span class="badge badge-{{ row.status|lower }}">{{ row.get_status_display }}</span></td>
+            <td data-label="Status"><span class="badge badge-{{ row.status|lower }}"{% if row.failure_reason %} title="{{ row.failure_reason }}"{% endif %}>{{ row.get_status_display }}</span></td>
             <td class="ledger-table-view" data-label="">
               <button
                 type="button"
@@ -255,7 +238,8 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
                   status: '{{ row.get_status_display|escapejs }}',
                   statusBadge: '{{ row.status|lower|escapejs }}',
                   reference: '{{ row.reference|escapejs }}',
-                  mpesaReference: '{{ row.mpesa_reference|default:''|escapejs }}'
+                  mpesaReference: '{{ row.mpesa_reference|default:''|escapejs }}',
+                  failureReason: '{{ row.failure_reason|default:''|escapejs }}'
                 }"
               >
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">

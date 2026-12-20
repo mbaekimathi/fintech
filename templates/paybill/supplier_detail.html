@@ -85,24 +85,6 @@
           <input type="text" name="reason" class="field" maxlength="255" placeholder="What is this payment for?" autocomplete="off">
         </label>
         <div class="toolbar span-2">
-          {% if can_review_money_requests %}
-            {% if app_approval_required_for_user or stk_pin_approval_required_for_user %}
-              <div class="approval-inline-pin" data-approval-inline>
-                <label class="sr-only" for="approval-pin-pay">Approval password</label>
-                <input
-                  id="approval-pin-pay"
-                  type="password"
-                  name="approval_pin"
-                  class="pin-field approval-pin-inline"
-                  inputmode="numeric"
-                  maxlength="6"
-                  autocomplete="current-password"
-                  placeholder="6-digit PIN"
-                  aria-label="6-digit approval password"
-                >
-              </div>
-            {% endif %}
-          {% endif %}
           <button type="submit" class="btn btn-primary">Pay supplier</button>
         </div>
       </form>
@@ -186,22 +168,6 @@
                         {% csrf_token %}
                         <input type="hidden" name="intent" value="approve">
                         <input type="hidden" name="next" value="{% url 'accounts:supplier-detail' supplier.pk %}">
-                        {% if app_approval_required_for_user or stk_pin_approval_required_for_user %}
-                          <div class="approval-inline-pin" data-approval-inline>
-                            <label class="sr-only" for="approval-pin-sup-{{ row.pk }}">Approval password</label>
-                            <input
-                              id="approval-pin-sup-{{ row.pk }}"
-                              type="password"
-                              name="approval_pin"
-                              class="pin-field approval-pin-inline"
-                              inputmode="numeric"
-                              maxlength="6"
-                              autocomplete="current-password"
-                              placeholder="6-digit PIN"
-                              aria-label="6-digit approval password"
-                            >
-                          </div>
-                        {% endif %}
                         <button type="submit" class="btn btn-primary btn-small">Approve</button>
                       </form>
                       <form method="post" action="{% url 'paybill:money-request-review' row.pk %}" class="inline-form">

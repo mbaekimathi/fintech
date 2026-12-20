@@ -161,38 +161,9 @@
     }
   }
 
-  function appendInlineApprovalPin(form, initialValue = "") {
-    if (!form || form.querySelector("[data-approval-inline]")) return;
-    const wrap = document.createElement("div");
-    wrap.className = "approval-inline-pin";
-    wrap.setAttribute("data-approval-inline", "");
-    const input = document.createElement("input");
-    input.type = "password";
-    input.name = "approval_pin";
-    input.className = "pin-field approval-pin-inline";
-    input.inputMode = "numeric";
-    input.maxLength = 6;
-    input.autocomplete = "current-password";
-    input.placeholder = "6-digit PIN";
-    input.setAttribute("aria-label", "6-digit approval password");
-    if (initialValue) input.value = initialValue;
-    wrap.appendChild(input);
-    form.appendChild(wrap);
-  }
-
   function inlinePinValue(form) {
     const input = form?.querySelector('input[name="approval_pin"]');
     return (input?.value || "").replace(/\D/g, "").slice(0, 6);
-  }
-
-  function collectInlinePins(container, keyAttr) {
-    const pins = new Map();
-    container.querySelectorAll("form[data-approval-form]").forEach((form) => {
-      const key = form.getAttribute(keyAttr);
-      const value = inlinePinValue(form);
-      if (key && value) pins.set(key, value);
-    });
-    return pins;
   }
 
   function showEl(el) {
@@ -315,15 +286,12 @@
     const rows = Array.isArray(pendingRows) ? pendingRows : [];
     const signature = JSON.stringify(rows);
     if (signature === renderedPendingSignature) return;
-    // Rebuilding the rows would wipe a partially typed approval PIN and
-    // steal focus, so skip this tick while the reviewer is typing in one.
+    // Skip this tick while the reviewer is interacting with a row so the
+    // rebuild does not steal focus mid-interaction.
     if (tbody.contains(document.activeElement)) return;
 
     const canReview = tbody.getAttribute("data-can-review") === "1";
-    const needsApproval =
-      tbody.getAttribute("data-approval-required") === "1" || approvalRequired(config);
     const colSpan = canReview ? 6 : 5;
-    const savedPins = collectInlinePins(tbody, "data-money-request-id");
     renderedPendingSignature = signature;
 
     tbody.replaceChildren();
@@ -460,12 +428,6 @@
         nextInput.value = next;
         approveForm.appendChild(nextInput);
 
-        if (needsApproval) {
-          appendInlineApprovalPin(
-            approveForm,
-            savedPins.get(String(row.money_request_id)) || "",
-          );
-        }
         const approveBtn = document.createElement("button");
         approveBtn.type = "submit";
         approveBtn.className = "btn btn-primary btn-small";
@@ -509,7 +471,6 @@
     const signature = JSON.stringify(items);
     if (signature === renderedNotifySignature) return;
     if (list.contains(document.activeElement)) return;
-    const savedPins = collectInlinePins(list, "data-notification-id");
     renderedNotifySignature = signature;
 
     list.replaceChildren();
@@ -523,7 +484,6 @@
     }
 
     const next = `${window.location.pathname}${window.location.search}`;
-    const needsApproval = approvalRequired(config);
 
     items.forEach((note) => {
       const article = document.createElement("article");
@@ -576,7 +536,6 @@
           <input type="hidden" name="intent" value="approve">
           <input type="hidden" name="next" value="${next}">
         `;
-        appendInlineApprovalPin(approveForm, savedPins.get(String(note.id)) || "");
         const approveBtn = document.createElement("button");
         approveBtn.type = "submit";
         approveBtn.className = "btn btn-primary btn-small";
@@ -1427,24 +1386,14 @@
           return;
         }
         if (!approvalRequired(config)) return;
-        const inlinePin = form.querySelector('input[name="approval_pin"]');
-        const inlineVal = (inlinePin?.value || "").replace(/\D/g, "");
-        if (!flowReady || !runtime) {
-          if (inlineVal.length === 6) return;
-          event.preventDefault();
-          event.stopPropagation();
-          window.alert(
-            "Enter your 6-digit approval password in the PIN field, or run deploy.sh on the server and hard-refresh (Ctrl+F5).",
-          );
-          inlinePin?.focus();
-          return;
-        }
-        if (paybillPinAuth(config) && inlineVal.length === 6) {
-          approvalPin = inlineVal;
-          return;
-        }
         event.preventDefault();
         event.stopPropagation();
+        if (!flowReady || !runtime) {
+          window.alert(
+            "Approval prompts are still loading. Hard-refresh the page (Ctrl+F5) and try again.",
+          );
+          return;
+        }
         beginApprovalFlow(form, { force: true, manual: true });
       },
       true,
@@ -1638,13 +1587,6 @@
     if (misconfigAlert(config)) return;
 
     if (!approvalRequired(config)) {
-      form.submit();
-      return;
-    }
-
-    if (paybillPinAuth(config) && inlinePinValue(form).length === 6) {
-      // The reviewer already typed the 6-digit password in the row — post it
-      // straight to the review endpoint instead of asking again in a dialog.
       form.submit();
       return;
     }
