@@ -9,6 +9,8 @@
 
   let flowReady = false;
   let runtime = null;
+  let renderedPendingSignature = "";
+  let renderedNotifySignature = "";
 
   const api = {
     isActive: () => false,
@@ -159,7 +161,7 @@
     }
   }
 
-  function appendInlineApprovalPin(form) {
+  function appendInlineApprovalPin(form, initialValue = "") {
     if (!form || form.querySelector("[data-approval-inline]")) return;
     const wrap = document.createElement("div");
     wrap.className = "approval-inline-pin";
@@ -173,12 +175,24 @@
     input.autocomplete = "current-password";
     input.placeholder = "6-digit PIN";
     input.setAttribute("aria-label", "6-digit approval password");
+    if (initialValue) input.value = initialValue;
     wrap.appendChild(input);
     form.appendChild(wrap);
   }
 
-  function hideInlineApprovalFields() {
-    document.querySelectorAll("[data-approval-inline]").forEach((el) => hideEl(el));
+  function inlinePinValue(form) {
+    const input = form?.querySelector('input[name="approval_pin"]');
+    return (input?.value || "").replace(/\D/g, "").slice(0, 6);
+  }
+
+  function collectInlinePins(container, keyAttr) {
+    const pins = new Map();
+    container.querySelectorAll("form[data-approval-form]").forEach((form) => {
+      const key = form.getAttribute(keyAttr);
+      const value = inlinePinValue(form);
+      if (key && value) pins.set(key, value);
+    });
+    return pins;
   }
 
   function showEl(el) {
@@ -298,11 +312,19 @@
     const tbody = document.querySelector("[data-pending-requests-tbody]");
     if (!tbody || api.isActive()) return;
 
+    const rows = Array.isArray(pendingRows) ? pendingRows : [];
+    const signature = JSON.stringify(rows);
+    if (signature === renderedPendingSignature) return;
+    // Rebuilding the rows would wipe a partially typed approval PIN and
+    // steal focus, so skip this tick while the reviewer is typing in one.
+    if (tbody.contains(document.activeElement)) return;
+
     const canReview = tbody.getAttribute("data-can-review") === "1";
     const needsApproval =
       tbody.getAttribute("data-approval-required") === "1" || approvalRequired(config);
-    const rows = Array.isArray(pendingRows) ? pendingRows : [];
-    const colSpan = canReview ? 9 : 8;
+    const colSpan = canReview ? 6 : 5;
+    const savedPins = collectInlinePins(tbody, "data-money-request-id");
+    renderedPendingSignature = signature;
 
     tbody.replaceChildren();
 
@@ -337,21 +359,40 @@
         return td;
       };
 
-      addCell("When", formatWhen(row.created_at));
-      addCell(
-        "Initiator",
-        `${row.requester_name || ""}${row.requester_code ? ` · ${row.requester_code}` : ""}`.trim() ||
-          "—",
-      );
-      addCell("Category", row.category || "—");
-      addCell("To", destText);
-      addCell("From", row.source_paybill || "—");
-      addCell("Amount", `KES ${row.amount_label || row.amount || ""}`);
+      const stackCell = (main, sub) => {
+        const wrap = document.createElement("div");
+        wrap.className = "cell-stack";
+        const mainEl = document.createElement("span");
+        mainEl.textContent = main;
+        wrap.appendChild(mainEl);
+        if (sub) {
+          const subEl = document.createElement("span");
+          subEl.className = "cell-sub";
+          subEl.textContent = sub;
+          wrap.appendChild(subEl);
+        }
+        return wrap;
+      };
 
+      const initiator =
+        `${row.requester_name || ""}${row.requester_code ? ` · ${row.requester_code}` : ""}`.trim() ||
+        "—";
+      addCell("Requested", stackCell(formatWhen(row.created_at), initiator));
+      addCell("Category", row.category || "—");
+      addCell(
+        "Payment",
+        stackCell(destText, row.source_paybill ? `From ${row.source_paybill}` : ""),
+      );
+
+      const amountWrap = document.createElement("div");
+      amountWrap.className = "cell-stack";
+      const amountEl = document.createElement("strong");
+      amountEl.textContent = `KES ${row.amount_label || row.amount || ""}`;
       const badge = document.createElement("span");
       badge.className = "badge badge-pending";
       badge.textContent = "Pending";
-      addCell("Status", badge);
+      amountWrap.append(amountEl, badge);
+      addCell("Amount", amountWrap);
 
       const viewTd = document.createElement("td");
       viewTd.className = "ledger-table-view";
@@ -419,7 +460,12 @@
         nextInput.value = next;
         approveForm.appendChild(nextInput);
 
-        if (needsApproval) appendInlineApprovalPin(approveForm);
+        if (needsApproval) {
+          appendInlineApprovalPin(
+            approveForm,
+            savedPins.get(String(row.money_request_id)) || "",
+          );
+        }
         const approveBtn = document.createElement("button");
         approveBtn.type = "submit";
         approveBtn.className = "btn btn-primary btn-small";
@@ -460,6 +506,12 @@
     if (!list) return;
 
     const items = Array.isArray(notifications) ? notifications : [];
+    const signature = JSON.stringify(items);
+    if (signature === renderedNotifySignature) return;
+    if (list.contains(document.activeElement)) return;
+    const savedPins = collectInlinePins(list, "data-notification-id");
+    renderedNotifySignature = signature;
+
     list.replaceChildren();
 
     if (!items.length) {
@@ -524,7 +576,7 @@
           <input type="hidden" name="intent" value="approve">
           <input type="hidden" name="next" value="${next}">
         `;
-        appendInlineApprovalPin(approveForm);
+        appendInlineApprovalPin(approveForm, savedPins.get(String(note.id)) || "");
         const approveBtn = document.createElement("button");
         approveBtn.type = "submit";
         approveBtn.className = "btn btn-primary btn-small";
@@ -1074,7 +1126,7 @@
       }
       pendingForm = form;
       setContext(form);
-      dom.appInput.value = "";
+      dom.appInput.value = inlinePinValue(form);
       const smsMode = useSmsOtp || smsOtpForReviewer(config);
       if (dom.appResendSms) hideEl(dom.appResendSms);
 
@@ -1590,6 +1642,13 @@
       return;
     }
 
+    if (paybillPinAuth(config) && inlinePinValue(form).length === 6) {
+      // The reviewer already typed the 6-digit password in the row — post it
+      // straight to the review endpoint instead of asking again in a dialog.
+      form.submit();
+      return;
+    }
+
     if (!flowReady) {
       window.alert(
         "Approval prompts failed to start. Hard-refresh the page (Ctrl+F5) and try again.",
@@ -1638,8 +1697,6 @@
     if (!runtime) return;
 
     initLivePoll(config, runtime);
-
-    hideInlineApprovalFields();
 
     window.nexusApproval = {
       ready: true,

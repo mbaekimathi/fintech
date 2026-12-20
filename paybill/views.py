@@ -1061,14 +1061,14 @@ class SuppliersView(RoleRequiredMixin, View):
             pay_form = SupplierPaymentForm(request.POST)
             if not pay_form.is_valid():
                 messages.error(request, "Enter a valid amount for that supplier payment.")
-                return redirect(suppliers_url)
+                return redirect_after_transfer(request, suppliers_url)
             source = _hub_paybill_account()
             if not source:
                 messages.error(
                     request,
                     "No paybill account is set up yet. Finish Daraja setup first.",
                 )
-                return redirect(suppliers_url)
+                return redirect_after_transfer(request, suppliers_url)
             amount = pay_form.cleaned_data["amount"]
             reason = pay_form.cleaned_data["reason"] or f"Supplier payment — {supplier.name}"
             invoice_ref = pay_form.cleaned_data["invoice_ref"]
@@ -1099,18 +1099,20 @@ class SuppliersView(RoleRequiredMixin, View):
                     "invoice_ref": invoice_ref,
                 },
             )
-            from core.approval_gate import channels_for
+            from core.approval import approval_ok
 
-            if request.user.can_review_requests() and not channels_for(request.user).any:
+            if request.user.can_review_requests() and approval_ok(
+                request, money_request=money_request, next_url=next_url
+            ):
                 try:
                     money_request, operation = approve_and_transfer(request, money_request)
                 except (ValueError, DarajaError) as exc:
                     messages.error(request, str(exc))
                     notify_money_request_submitted(money_request)
-                    return redirect(next_url)
+                    return redirect_after_transfer(request, next_url)
                 notify_money_request_result(money_request, actor=request.user)
                 flash_money_request_transfer_result(request, money_request, operation)
-                return redirect(next_url)
+                return redirect_after_transfer(request, next_url)
 
             notify_money_request_submitted(money_request)
             if request.user.can_review_requests():
@@ -1123,7 +1125,7 @@ class SuppliersView(RoleRequiredMixin, View):
                     request,
                     f"Payment of KES {amount:,.2f} to {supplier.name} submitted — awaiting approval.",
                 )
-            return redirect(next_url)
+            return redirect_after_transfer(request, next_url)
 
         if intent == "remove":
             supplier = get_object_or_404(

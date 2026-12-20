@@ -53,7 +53,21 @@
           <p class="muted">Sent from {{ source_paybill.account_name }} ({{ source_paybill.paybill_number }}).</p>
         </div>
       </div>
-      <form method="post" action="{% url 'accounts:suppliers' %}" class="form-grid" novalidate>
+      <form
+        method="post"
+        action="{% url 'accounts:suppliers' %}"
+        class="form-grid"
+        novalidate
+        data-supplier-pay-form
+        {% if can_review_money_requests %}
+          data-approval-form
+          data-approval-title="Pay {{ supplier.name }}"
+          data-approval-body="{{ supplier.get_destination_type_display }} · {{ supplier.destination }}{% if supplier.account_ref %} / {{ supplier.account_ref }}{% endif %}"
+          data-approval-requester="{{ user.get_full_name|default:user.staff_code }} · {{ user.staff_code }}"
+          data-approval-destination="{{ supplier.get_destination_type_display }} · {{ supplier.destination }}{% if supplier.account_ref %} / {{ supplier.account_ref }}{% endif %}"
+          data-approval-source="{{ source_paybill.paybill_number }}"
+        {% endif %}
+      >
         {% csrf_token %}
         <input type="hidden" name="intent" value="pay">
         <input type="hidden" name="supplier_id" value="{{ supplier.pk }}">
@@ -71,9 +85,52 @@
           <input type="text" name="reason" class="field" maxlength="255" placeholder="What is this payment for?" autocomplete="off">
         </label>
         <div class="toolbar span-2">
+          {% if can_review_money_requests %}
+            {% if app_approval_required_for_user or stk_pin_approval_required_for_user %}
+              <div class="approval-inline-pin" data-approval-inline>
+                <label class="sr-only" for="approval-pin-pay">Approval password</label>
+                <input
+                  id="approval-pin-pay"
+                  type="password"
+                  name="approval_pin"
+                  class="pin-field approval-pin-inline"
+                  inputmode="numeric"
+                  maxlength="6"
+                  autocomplete="current-password"
+                  placeholder="6-digit PIN"
+                  aria-label="6-digit approval password"
+                >
+              </div>
+            {% endif %}
+          {% endif %}
           <button type="submit" class="btn btn-primary">Pay supplier</button>
         </div>
       </form>
+      <script>
+        (function () {
+          var form = document.querySelector("[data-supplier-pay-form]");
+          if (!form) return;
+          var amount = form.querySelector('input[name="amount"]');
+          var reason = form.querySelector('input[name="reason"]');
+          var sync = function () {
+            var raw = parseFloat(amount && amount.value);
+            if (raw > 0) {
+              form.setAttribute(
+                "data-approval-amount",
+                "KES " + raw.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+              );
+            } else {
+              form.removeAttribute("data-approval-amount");
+            }
+            var note = reason && reason.value.trim();
+            if (note) form.setAttribute("data-approval-reason", note);
+            else form.removeAttribute("data-approval-reason");
+          };
+          [amount, reason].forEach(function (el) {
+            if (el) el.addEventListener("input", sync);
+          });
+        })();
+      </script>
     </section>
   {% endif %}
 
@@ -95,6 +152,7 @@
             <th>M-Pesa ref</th>
             <th>Reason</th>
             <th>Requested by</th>
+            {% if can_review_money_requests %}<th>Actions</th>{% endif %}
           </tr>
         </thead>
         <tbody>
@@ -107,9 +165,60 @@
               <td data-label="M-Pesa ref">{{ row.mpesa_reference|default:"—" }}</td>
               <td data-label="Reason">{{ row.reason }}</td>
               <td data-label="Requested by">{{ row.requester.get_full_name|default:row.requester.staff_code }}</td>
+              {% if can_review_money_requests %}
+                <td class="ledger-table-actions" data-label="Actions">
+                  {% if row.status == "PENDING" %}
+                    <div class="toolbar ledger-toolbar">
+                      <form
+                        method="post"
+                        action="{% url 'paybill:money-request-review' row.pk %}"
+                        class="inline-form"
+                        data-approval-form
+                        data-money-request-id="{{ row.pk }}"
+                        data-approval-title="{{ row.requester.get_full_name|default:row.requester.staff_code }} requested KES {{ row.amount|floatformat:2 }}"
+                        data-approval-body="{{ row.get_destination_type_display }} · {{ row.destination }}{% if row.account_ref %} / {{ row.account_ref }}{% endif %}"
+                        data-approval-requester="{{ row.requester.get_full_name|default:row.requester.staff_code }} · {{ row.requester.staff_code }}"
+                        data-approval-destination="{{ row.get_destination_type_display }} · {{ row.destination }}{% if row.account_ref %} / {{ row.account_ref }}{% endif %}"
+                        data-approval-reason="{{ row.reason|escape }}{% if row.invoice_ref %} · Invoice {{ row.invoice_ref|escape }}{% endif %}"
+                        data-approval-amount="KES {{ row.amount|floatformat:2 }}"
+                        data-approval-source="{{ row.source_paybill.paybill_number }}"
+                      >
+                        {% csrf_token %}
+                        <input type="hidden" name="intent" value="approve">
+                        <input type="hidden" name="next" value="{% url 'accounts:supplier-detail' supplier.pk %}">
+                        {% if app_approval_required_for_user or stk_pin_approval_required_for_user %}
+                          <div class="approval-inline-pin" data-approval-inline>
+                            <label class="sr-only" for="approval-pin-sup-{{ row.pk }}">Approval password</label>
+                            <input
+                              id="approval-pin-sup-{{ row.pk }}"
+                              type="password"
+                              name="approval_pin"
+                              class="pin-field approval-pin-inline"
+                              inputmode="numeric"
+                              maxlength="6"
+                              autocomplete="current-password"
+                              placeholder="6-digit PIN"
+                              aria-label="6-digit approval password"
+                            >
+                          </div>
+                        {% endif %}
+                        <button type="submit" class="btn btn-primary btn-small">Approve</button>
+                      </form>
+                      <form method="post" action="{% url 'paybill:money-request-review' row.pk %}" class="inline-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="intent" value="reject">
+                        <input type="hidden" name="next" value="{% url 'accounts:supplier-detail' supplier.pk %}">
+                        <button type="submit" class="btn btn-ghost btn-small">Reject</button>
+                      </form>
+                    </div>
+                  {% else %}
+                    <span class="muted">—</span>
+                  {% endif %}
+                </td>
+              {% endif %}
             </tr>
           {% empty %}
-            <tr><td colspan="7" class="empty">No payments to this supplier yet.</td></tr>
+            <tr><td colspan="{% if can_review_money_requests %}8{% else %}7{% endif %}" class="empty">No payments to this supplier yet.</td></tr>
           {% endfor %}
         </tbody>
       </table>

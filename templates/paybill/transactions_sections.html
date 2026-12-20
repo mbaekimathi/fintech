@@ -42,13 +42,10 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
       <table class="data ledger-table ledger-table--cards">
         <thead>
           <tr>
-            <th scope="col">When</th>
-            <th scope="col">Initiator</th>
+            <th scope="col">Requested</th>
             <th scope="col">Category</th>
-            <th scope="col">To</th>
-            <th scope="col">From</th>
+            <th scope="col">Payment</th>
             <th scope="col">Amount</th>
-            <th scope="col">Status</th>
             <th scope="col"><span class="sr-only">Details</span></th>
             {% if can_review_requests %}<th scope="col">Actions</th>{% elif can_reprompt_pending %}<th scope="col">Actions</th>{% endif %}
           </tr>
@@ -60,20 +57,31 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
         >
           {% for row in pending_requests %}
             <tr>
-              <td data-label="When">{{ row.created_at|date:"d M H:i" }}</td>
-              <td data-label="Initiator">
-                {{ row.requester.get_full_name|default:row.requester.staff_code }}
-                <span class="muted">· {{ row.requester.staff_code }}</span>
+              <td data-label="Requested">
+                <div class="cell-stack">
+                  <span>{{ row.created_at|date:"d M H:i" }}</span>
+                  <span class="cell-sub">
+                    {{ row.requester.get_full_name|default:row.requester.staff_code }}
+                    · {{ row.requester.staff_code }}
+                  </span>
+                </div>
               </td>
               <td data-label="Category">{{ row.get_category_display }}</td>
-              <td data-label="To">
-                {{ row.get_destination_type_display }}
-                · {{ row.destination }}
-                {% if row.account_ref %}<span class="muted"> / {{ row.account_ref }}</span>{% endif %}
+              <td data-label="Payment">
+                <div class="cell-stack">
+                  <span>
+                    {{ row.get_destination_type_display }} · {{ row.destination }}
+                    {% if row.account_ref %}<span class="muted">/ {{ row.account_ref }}</span>{% endif %}
+                  </span>
+                  <span class="cell-sub">From {{ row.source_paybill.paybill_number }}</span>
+                </div>
               </td>
-              <td data-label="From">{{ row.source_paybill.paybill_number }}</td>
-              <td data-label="Amount">KES {{ row.amount|floatformat:2 }}</td>
-              <td data-label="Status"><span class="badge badge-{{ row.status_badge_class }}">{{ row.get_status_display }}</span></td>
+              <td data-label="Amount">
+                <div class="cell-stack">
+                  <strong>KES {{ row.amount|floatformat:2 }}</strong>
+                  <span class="badge badge-{{ row.status_badge_class }}">{{ row.get_status_display }}</span>
+                </div>
+              </td>
               <td class="ledger-table-view" data-label="">
                 <button
                   type="button"
@@ -163,7 +171,7 @@ element with x-data="{ transferDetail: null }" and the escape/open handlers.
             </tr>
           {% empty %}
             <tr>
-              <td colspan="{% if can_review_requests %}9{% elif can_reprompt_pending %}9{% else %}8{% endif %}" class="empty ledger-table-empty">
+              <td colspan="{% if can_review_requests %}6{% elif can_reprompt_pending %}6{% else %}5{% endif %}" class="empty ledger-table-empty">
                 No pending money requests.
               </td>
             </tr>
